@@ -2,6 +2,9 @@ package com.nader.screenfinder.scan
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
@@ -15,9 +18,6 @@ import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 
 object Ocr {
-    /** below this many characters we assume the screenshot is mostly non-latin */
-    const val LATIN_THRESHOLD = 250
-
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS) }
 
@@ -65,39 +65,64 @@ object Ocr {
     }
 
     /** same pass, but keeping where each piece of text sits on the screen */
-    suspend fun latinBlocks(bmp: Bitmap): Pair<String, List<Block>> = try {
+    suspend fun latinBlocks(bmp: Bitmap): Pair<String, List<Block>> {
         val res = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
         val blocks = res.textBlocks.mapNotNull { b ->
             val r = b.boundingBox ?: return@mapNotNull null
             Block(b.text.trim(), r.top, r.bottom)
         }
-        res.text.trim() to blocks
-    } catch (e: Exception) {
-        "" to emptyList()
+        return res.text.trim() to blocks
     }
 
-    /** deep pass: hebrew + arabic, ~0.8s */
-    suspend fun heavy(c: Context, bmp: Bitmap): String {
-        if (!initTess(c)) return ""
-        return try {
-            tessGate.withPermit {
-                val t = tessPool.poll() ?: return@withPermit ""
-                try {
-                    val small = if (maxOf(bmp.width, bmp.height) > 1200) {
-                        val s = 1200f / maxOf(bmp.width, bmp.height)
-                        Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt(), (bmp.height * s).toInt(), true)
-                    } else bmp
-                    t.setImage(small)
-                    val out = t.utF8Text ?: ""
-                    if (small !== bmp) small.recycle()
-                    out.trim()
-                } finally {
-                    tessPool.add(t)
-                }
+    private suspend fun heavy(c: Context, bmp: Bitmap): String {
+        check(initTess(c)) { "RTL engine unavailable" }
+        return tessGate.withPermit {
+            val t = checkNotNull(tessPool.poll())
+            try {
+                t.setImage(bmp)
+                t.utF8Text.orEmpty().trim()
+            } finally {
+                tessPool.add(t)
             }
-        } catch (e: Throwable) {
-            ""
         }
+    }
+
+    // OCR uses the original image. Only the visual classifier uses the small preview.
+    @Suppress("DEPRECATION")
+    suspend fun read(c: Context, id: Long, previewHeight: Int): Pair<String, List<Block>> {
+        val latin = mutableListOf<String>()
+        val rtl = mutableListOf<String>()
+        val blocks = mutableListOf<Block>()
+        checkNotNull(c.contentResolver.openInputStream(Scanner.uri(id))).use { input ->
+            val decoder = checkNotNull(BitmapRegionDecoder.newInstance(input, false))
+            try {
+                var sample = 1
+                while (decoder.width / sample > 1800) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                val scale = previewHeight.toFloat() / decoder.height
+                for (rows in Tiles.ranges(decoder.height, 2400 * sample, 180 * sample)) {
+                    val region = Rect(0, rows.first, decoder.width, rows.last + 1)
+                    val tile = checkNotNull(decoder.decodeRegion(region, options))
+                    try {
+                        val (text, found) = latinBlocks(tile)
+                        latin.add(text)
+                        rtl.add(heavy(c, tile))
+                        for (block in found) {
+                            blocks.add(Block(block.text,
+                                ((rows.first + block.top * sample) * scale).toInt(),
+                                ((rows.first + block.bottom * sample) * scale).toInt()))
+                        }
+                    } finally {
+                        tile.recycle()
+                    }
+                }
+            } finally {
+                decoder.recycle()
+            }
+        }
+        val text = listOf(Tiles.merge(latin), Tiles.merge(rtl))
+            .filter { it.isNotBlank() }.distinct().joinToString("\n")
+        return text to blocks
     }
 
     suspend fun labels(bmp: Bitmap): List<String> = try {

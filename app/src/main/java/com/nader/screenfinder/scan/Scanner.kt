@@ -14,8 +14,7 @@ object Scanner {
 
     fun list(c: Context): List<Meta> {
         val out = ArrayList<Meta>()
-        try {
-            c.contentResolver.query(
+        c.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(
                     MediaStore.Images.Media._ID,
@@ -32,9 +31,7 @@ object Scanner {
                 while (cur.moveToNext()) {
                     out.add(Meta(cur.getLong(iId), cur.getString(iName) ?: "", cur.getLong(iDate)))
                 }
-            }
-        } catch (e: Exception) {
-        }
+            } ?: error("Gallery unavailable")
         return out
     }
 
@@ -61,7 +58,7 @@ object Scanner {
 
     fun provisional(app: String?): String {
         val a = app?.lowercase()?.trim() ?: return "ממתין לסריקה"
-        for ((k, v) in appNames) if (a.contains(k)) return v
+        for ((k, v) in appNames) if (a == k || (k.length > 1 && a.contains(k))) return v
         return app
     }
 
@@ -79,7 +76,27 @@ object Scanner {
         if (newOnes.isNotEmpty()) dao.insertAll(newOnes)
         val curIds = cur.map { it.id }.toHashSet()
         val gone = known.filter { it !in curIds }
-        if (gone.isNotEmpty()) gone.chunked(500).forEach { dao.delete(it) }
+        // A partial media grant or a temporarily empty provider is not proof of deletion.
+        if (gone.isEmpty()) {
+            c.getSharedPreferences("sf", Context.MODE_PRIVATE).edit().remove("missingBatch").apply()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 34 &&
+            c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val prefs = c.getSharedPreferences("sf", Context.MODE_PRIVATE)
+        val suspect = cur.isEmpty() || gone.size > 10 && gone.size * 4 > known.size
+        val signature = gone.sorted().hashCode().toString()
+        if (suspect && prefs.getString("missingBatch", null) != signature) {
+            prefs.edit().putString("missingBatch", signature).apply()
+            return
+        }
+        val absent = gone.filter { id ->
+            c.contentResolver.query(uri(id), arrayOf(MediaStore.Images.Media._ID), null, null, null)
+                ?.use { !it.moveToFirst() } ?: error("Gallery unavailable")
+        }
+        absent.chunked(500).forEach { dao.delete(it) }
+        prefs.edit().remove("missingBatch").apply()
     }
 
     fun uri(id: Long): Uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)

@@ -20,6 +20,7 @@ import com.nader.screenfinder.data.ShotDao
 import com.nader.screenfinder.data.UserRule
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
@@ -44,7 +45,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     private val gate by lazy { Semaphore(lanes) }
 
     /** low priority threads: the system hands the screen the cpu before it hands it to us */
-    private val pool by lazy {
+    private val poolDelegate = lazy {
         Executors.newFixedThreadPool(lanes) { r ->
             Thread {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
@@ -53,12 +54,27 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }.asCoroutineDispatcher()
     }
 
-    override suspend fun doWork(): Result {
+    private val pool by poolDelegate
+
+    override suspend fun doWork(): Result = try {
+        scan()
+    } finally {
+        if (poolDelegate.isInitialized()) pool.close()
+    }
+
+    private suspend fun scan(): Result {
         val c = applicationContext
         if (c.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) return Result.success()
         val dao = Db.get(c).dao()
         note("בודק שינויים...")
-        Scanner.diff(c, dao)
+        try {
+            Scanner.diff(c, dao)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            note("קריאת הגלריה נכשלה. הסריקה הקודמת נשמרה")
+            return if (runAttemptCount < 2) Result.retry() else Result.failure()
+        }
 
         val total = dao.countAll()
         val done = AtomicInteger(dao.countScanned())
@@ -79,8 +95,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         while (true) {
             val batch = dao.needDeep(2 * lanes)
             if (batch.isEmpty()) break
-            runParallel(batch) { s -> fullPass(c, dao, s, rules0) }
-            report(c, "משלים הבנה: ${deep.addAndGet(batch.size)} מתוך $total")
+            val completed = runParallel(batch, dao) { s -> fullPass(c, dao, s, rules0) }
+            report(c, "משלים הבנה: ${deep.addAndGet(completed)} מתוך $total")
         }
 
         // full processing, newest first: hebrew screenshots are worthless without the heavy engine
@@ -89,8 +105,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val batch = dao.unscanned(2 * lanes)
             if (batch.isEmpty()) break
             val rules = dao.rules()
-            runParallel(batch) { s -> fullPass(c, dao, s, rules) }
-            report(c, "נסרקו ${done.addAndGet(batch.size)} מתוך $total")
+            val completed = runParallel(batch, dao) { s -> fullPass(c, dao, s, rules) }
+            report(c, "נסרקו ${done.addAndGet(completed)} מתוך $total")
             sinceOrganize += batch.size
             if (sinceOrganize >= 800) {
                 sinceOrganize = 0
@@ -120,23 +136,14 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     /** everything a screenshot needs, in one go: latin + hebrew/arabic text, vision, category */
     private suspend fun fullPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
         val bmp = Meter.time(Meter.decode) { Scanner.load(c, s.id, 1200) }
-        if (bmp == null) {
-            dao.update(s.copy(scanned = true, deepDone = true))
-            return
-        }
+        checkNotNull(bmp) { "Cannot decode screenshot" }
         try {
-            val (latinText, blocks) = Meter.time(Meter.latin) { Ocr.latinBlocks(bmp) }
-            var text = latinText
-            if (s.heavyOcr && !s.text.isNullOrBlank()) {
-                text = s.text!!   // hebrew was already read for this shot, do not pay for it twice
-            } else if (text.length < Ocr.LATIN_THRESHOLD) {
-                val rtl = Meter.time(Meter.heavy) { Ocr.heavy(c, bmp) }
-                if (rtl.isNotBlank()) text = (text + "\n" + rtl).trim()
-            }
+            val (detected, blocks) = Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height) }
+            val text = detected.ifBlank { s.text.orEmpty() }
 
             // what is this screenshot actually about
             val focus = Focus.analyze(bmp.width, bmp.height, blocks)
-            val subject = if (focus.focusText.length > 25) focus.focusText else text
+            val subject = if (focus.focusText.length > 25 && text.none { it in '\u0590'..'\u06ff' }) focus.focusText else text
 
             // the visual model looks at the picture, not at the surrounding interface
             val view = focus.crop?.let { r ->
@@ -149,6 +156,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             } ?: bmp
             val emb = Meter.time(Meter.clip) { Clip.embed(c, view) }
+            checkNotNull(emb) { "Visual model unavailable" }
             val mlLabels = if (text.length < 80) Ocr.labels(view) else emptyList()
             if (view !== bmp) view.recycle()
 
@@ -167,7 +175,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (cat == "לא מסווג" && visual?.cat != null) cat = visual.cat
 
             Meter.time(Meter.db) {
-                dao.update(
+                dao.saveScan(
                     s.copy(
                         text = text,
                         norm = Ocr.norm(text),
@@ -178,6 +186,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         heavyOcr = true,
                         emb = emb?.let { Vec.pack(it) },
                         clipDone = emb != null,
+                        failed = false, ocrVersion = 1,
                         deepDone = true
                     )
                 )
@@ -187,17 +196,23 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
     }
 
-    private suspend fun runParallel(batch: List<Shot>, block: suspend (Shot) -> Unit) = coroutineScope {
+    private suspend fun runParallel(batch: List<Shot>, dao: ShotDao, block: suspend (Shot) -> Unit): Int = coroutineScope {
+        val completed = AtomicInteger()
         batch.map { s ->
             async(pool) {
                 try {
                     gate.withPermit { block(s) }
-                } catch (e: Throwable) {
+                    completed.incrementAndGet()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    dao.markFailed(s.id)
                 }
             }
         }.forEach { it.await() }
         // a short breath between batches keeps the phone usable while scanning
         delay(if (turbo) 15 else 120)
+        completed.get()
     }
 
 
@@ -222,17 +237,11 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             for (s in batch) {
                 try {
                     val cat = Brain.classify(c, s.text ?: "")
-                    dao.update(
-                        s.copy(
-                            category = s.userCat ?: cat ?: s.category,
-                            labels = ((s.labels ?: "") + " 🧠").trim()
-                        )
-                    )
+                    dao.finishBrain(s.id, cat, ((s.labels ?: "") + " 🧠").trim())
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    try {
-                        dao.update(s.copy(labels = ((s.labels ?: "") + " 🧠").trim()))
-                    } catch (e2: Exception) {
-                    }
+                    return
                 }
                 n++
                 if (n % 10 == 0) note("סיווג חכם: $n")
@@ -253,7 +262,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         val (c2, src2) = Categorizer.categorize(
                             s.sourceApp, s.text ?: "", (s.labels ?: "").split(" "), rules
                         )
-                        dao.update(s.copy(category = c2, source = src2))
+                        dao.setAutoCat(s.id, c2)
                     }
                 }
             }
@@ -262,7 +271,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 val (c2, src2) = Categorizer.categorize(
                     s.sourceApp, s.text ?: "", (s.labels ?: "").split(" "), dao.rules()
                 )
-                if (c2 != s.category) dao.update(s.copy(category = c2, source = src2))
+                if (c2 != s.category) dao.setAutoCat(s.id, c2)
             }
         } catch (e: Exception) {
         }
@@ -321,6 +330,13 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val perm: String =
             if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
             else Manifest.permission.READ_EXTERNAL_STORAGE
+
+        fun followUp(c: Context) {
+            WorkManager.getInstance(c).enqueueUniqueWork(
+                "scan", ExistingWorkPolicy.APPEND_OR_REPLACE,
+                OneTimeWorkRequestBuilder<ScanWorker>().build()
+            )
+        }
 
         fun enqueue(c: Context) {
             WorkManager.getInstance(c).enqueueUniqueWork(

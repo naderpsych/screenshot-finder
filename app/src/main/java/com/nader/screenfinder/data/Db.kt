@@ -1,7 +1,9 @@
 package com.nader.screenfinder.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
+import androidx.room.Transaction
 import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Fts4
@@ -37,7 +39,9 @@ data class Shot(
     /** CLIP fingerprint, int8 packed */
     val emb: ByteArray? = null,
     /** category set by the user - locks the shot and teaches the app */
-    val userCat: String? = null
+    val userCat: String? = null,
+    @ColumnInfo(defaultValue = "0") val failed: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val ocrVersion: Int = 0
 ) {
     override fun equals(other: Any?) = other is Shot && other.id == id
     override fun hashCode() = id.hashCode()
@@ -59,6 +63,7 @@ data class UserRule(
     val keywords: String
 )
 
+data class CardShot(val id: Long, val category: String?, val source: String?)
 data class CatCount(val category: String?, val cnt: Int)
 data class IdEmb(val id: Long, val emb: ByteArray?, val category: String?)
 
@@ -76,11 +81,39 @@ interface ShotDao {
     @Query("DELETE FROM shots WHERE id IN (:ids)")
     suspend fun delete(ids: List<Long>)
 
+    @Query("SELECT * FROM shots WHERE id=:id")
+    suspend fun one(id: Long): Shot?
+
+    @Query("SELECT * FROM shots WHERE id > :after ORDER BY id LIMIT 100")
+    suspend fun batchAfter(after: Long): List<Shot>
+
+    @Query("UPDATE shots SET failed=1 WHERE id=:id")
+    suspend fun markFailed(id: Long)
+
+    @Query("SELECT COUNT(*) FROM shots WHERE failed=1")
+    suspend fun failedCount(): Int
+
+    @Query("UPDATE shots SET failed=0, deepDone=0 WHERE failed=1")
+    suspend fun retryFailed()
+
+    @Query("UPDATE shots SET deepDone=0 WHERE ocrVersion=0 AND scanned=1")
+    suspend fun upgradeOcr()
+
+    @Transaction
+    suspend fun saveScan(result: Shot) {
+        val current = one(result.id) ?: return
+        if (current.name != result.name || current.date != result.date) return
+        update(result.copy(userCat = current.userCat, category = current.userCat ?: result.category))
+    }
+
+    @Query("UPDATE shots SET category=COALESCE(userCat,:category,category), labels=:labels WHERE id=:id")
+    suspend fun finishBrain(id: Long, category: String?, labels: String)
+
     // ---- two-pass scanning ----
-    @Query("SELECT * FROM shots WHERE scanned=0 ORDER BY date DESC LIMIT :n")
+    @Query("SELECT * FROM shots WHERE failed=0 AND scanned=0 ORDER BY date DESC LIMIT :n")
     suspend fun unscanned(n: Int): List<Shot>
 
-    @Query("SELECT * FROM shots WHERE scanned=1 AND deepDone=0 ORDER BY date DESC LIMIT :n")
+    @Query("SELECT * FROM shots WHERE failed=0 AND scanned=1 AND deepDone=0 ORDER BY date DESC LIMIT :n")
     suspend fun needDeep(n: Int): List<Shot>
 
     @Query("SELECT COUNT(*) FROM shots")
@@ -97,14 +130,14 @@ interface ShotDao {
     suspend fun countOrganized(): Int
 
     // ---- browsing / search ----
-    @Query("SELECT * FROM shots ORDER BY date DESC LIMIT 300")
-    suspend fun recent(): List<Shot>
+    @Query("SELECT id,category,source FROM shots WHERE (:cat IS NULL OR category=:cat) ORDER BY date DESC,id DESC")
+    suspend fun browse(cat: String?): List<CardShot>
 
-    @Query("SELECT * FROM shots WHERE category=:c ORDER BY date DESC LIMIT 1000")
-    suspend fun byCategory(c: String): List<Shot>
+    @Query("SELECT s.id,s.category,s.source FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q AND (:cat IS NULL OR s.category=:cat) ORDER BY s.date DESC,s.id DESC")
+    suspend fun search(q: String, cat: String? = null): List<CardShot>
 
-    @Query("SELECT s.* FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q ORDER BY s.date DESC LIMIT 500")
-    suspend fun search(q: String): List<Shot>
+    @Query("SELECT id,category,source FROM shots WHERE id IN (:ids) AND (:cat IS NULL OR category=:cat)")
+    suspend fun visualCards(ids: List<Long>, cat: String?): List<CardShot>
 
     @Query("SELECT category, COUNT(*) cnt FROM shots WHERE scanned=1 GROUP BY category ORDER BY cnt DESC")
     suspend fun cats(): List<CatCount>
@@ -132,7 +165,7 @@ interface ShotDao {
     @Query("UPDATE shots SET userCat=:c, category=:c WHERE id=:id")
     suspend fun setUserCat(id: Long, c: String)
 
-    @Query("SELECT id, emb, category FROM shots WHERE userCat IS NOT NULL AND emb IS NOT NULL")
+    @Query("SELECT id, emb, userCat AS category FROM shots WHERE userCat IS NOT NULL AND emb IS NOT NULL")
     suspend fun teachers(): List<IdEmb>
 
     @Query("SELECT id, emb, category FROM shots WHERE emb IS NOT NULL AND userCat IS NULL")
@@ -175,7 +208,7 @@ interface ShotDao {
     suspend fun needBrain(n: Int): List<Shot>
 }
 
-@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 3, exportSchema = false)
+@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 4, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): ShotDao
 
@@ -197,22 +230,24 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        private val M34 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shots ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE shots ADD COLUMN ocrVersion INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        fun temporary(c: Context, name: String): Db =
+            Room.databaseBuilder(c, Db::class.java, name)
+                .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+                .addMigrations(M12, M23, M34).build()
+
         @Volatile
         private var inst: Db? = null
         fun get(c: Context): Db = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, Db::class.java, "shots.db")
-                .addMigrations(M12, M23)
+                .addMigrations(M12, M23, M34)
                 .build().also { inst = it }
-        }
-
-        /** needed before replacing the file during a restore */
-        @Synchronized
-        fun close() {
-            try {
-                inst?.close()
-            } catch (e: Throwable) {
-            }
-            inst = null
         }
     }
 }

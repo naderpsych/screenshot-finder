@@ -64,36 +64,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import com.nader.screenfinder.data.Backup
 import com.nader.screenfinder.data.CatCount
 import com.nader.screenfinder.data.Db
-import com.nader.screenfinder.data.Shot
+import com.nader.screenfinder.data.CardShot
 import com.nader.screenfinder.data.UserRule
 import com.nader.screenfinder.scan.Brain
 import com.nader.screenfinder.scan.Categorizer
 import com.nader.screenfinder.scan.Ocr
 import com.nader.screenfinder.scan.ScanWorker
 import com.nader.screenfinder.scan.Scanner
-import com.nader.screenfinder.data.IdEmb
-import com.nader.screenfinder.data.ShotDao
 import com.nader.screenfinder.scan.TextVec
 import com.nader.screenfinder.scan.Vec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** keeps the fingerprints in memory so every search does not reload them */
-private object EmbCache {
-    private var data: List<IdEmb> = emptyList()
-    private var loadedAt = 0L
-
-    suspend fun get(dao: ShotDao): List<IdEmb> {
-        val now = System.currentTimeMillis()
-        if (data.isEmpty() || now - loadedAt > 60_000) {
-            data = dao.allEmb()
-            loadedAt = now
-        }
-        return data
-    }
-}
 
 private val Bg = Color(0xFF0E1116)
 private val Card = Color(0xFF1A1F27)
@@ -117,23 +100,6 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33)
             arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.POST_NOTIFICATIONS)
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-
-    private val bridge = mapOf(
-        "אוכל" to "food", "עוגה" to "cake", "קינוח" to "dessert", "כלב" to "dog",
-        "חתול" to "cat", "מפה" to "map", "רכב" to "car", "חוף" to "beach",
-        "ים" to "beach", "פרח" to "flower", "בגדים" to "clothing", "צמח" to "plant"
-    )
-
-    private fun buildFts(q: String): String {
-        val words = Ocr.norm(q).split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (words.isEmpty()) return "\"\""
-        if (words.size == 1) {
-            val w = words[0]
-            val b = bridge[w]
-            return if (b != null) "$w* OR $b*" else "$w*"
-        }
-        return words.joinToString(" ") { "$it*" }
-    }
 
     @Composable
     private fun Ring(pct: Float, label: String, active: Boolean) {
@@ -189,17 +155,20 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var query by remember { mutableStateOf("") }
         var cat by remember { mutableStateOf<String?>(null) }
-        var shots by remember { mutableStateOf(listOf<Shot>()) }
+        var shots by remember { mutableStateOf(listOf<CardShot>()) }
         var cats by remember { mutableStateOf(listOf<CatCount>()) }
         var emptyCats by remember { mutableStateOf(listOf<String>()) }
         var fast by remember { mutableStateOf(0 to 0) }
         var deep by remember { mutableStateOf(0) }
         var organized by remember { mutableStateOf(0) }
-        var speed by remember { mutableStateOf("") }
+        var failed by remember { mutableStateOf(0) }
+        var searching by remember { mutableStateOf(false) }
+        var searchError by remember { mutableStateOf(false) }
+        var visualIds by remember { mutableStateOf(emptySet<Long>()) }
         val prefs = remember { getSharedPreferences("sf", MODE_PRIVATE) }
         var showRule by remember { mutableStateOf(false) }
         var showAbout by remember { mutableStateOf(false) }
-        var assign by remember { mutableStateOf<Shot?>(null) }
+        var assign by remember { mutableStateOf<CardShot?>(null) }
         var viewer by remember { mutableStateOf<Int?>(null) }
         var tick by remember { mutableStateOf(0) }
         var brainReady by remember { mutableStateOf(Brain.available(this)) }
@@ -228,46 +197,51 @@ class MainActivity : ComponentActivity() {
                 fast = dao.countScanned() to dao.countAll()
                 deep = dao.countDeep()
                 organized = dao.countOrganized()
-                speed = prefs.getString("speed", "") ?: ""
+                failed = dao.failedCount()
                 cats = dao.cats()
                 val filled = cats.mapNotNull { it.category }.toSet()
                 emptyCats = dao.rules().map { it.name }.distinct().filter { it !in filled }
-                tick++
                 delay(3000)
             }
         }
-        LaunchedEffect(query, cat, tick) {
-            if (query.isBlank()) {
-                shots = if (cat != null) dao.byCategory(cat!!) else dao.recent()
-                return@LaunchedEffect
-            }
-            delay(300)   // wait until typing stops
-            val textHits = try {
-                dao.search(buildFts(query))
+        LaunchedEffect(query, cat, tick, fast, deep, cats, failed, viewer != null) {
+            if (viewer != null) return@LaunchedEffect
+            searching = true
+            searchError = false
+            try {
+                if (query.isBlank()) {
+                    shots = dao.browse(cat)
+                    visualIds = emptySet()
+                    return@LaunchedEffect
+                }
+                delay(275)
+                val terms = SearchTerms.build(Ocr.norm(query))
+                val textHits = if (terms == null) emptyList() else dao.search(terms, cat)
+                val qv = withContext(Dispatchers.IO) {
+                    TextVec.embed(this@MainActivity, SearchTerms.visual(query))
+                }
+                val ids = if (qv == null) emptyList() else withContext(Dispatchers.Default) {
+                    val packed = Vec.pack(qv)
+                    val seen = textHits.mapTo(HashSet()) { it.id }
+                    val selected = cat
+                    val scores = dao.allEmb().mapNotNull { e ->
+                        if (e.id in seen || (selected != null && selected != e.category)) null
+                        else e.emb?.let { e.id to Vec.cos(packed, it) }?.takeIf { it.second >= 0.26f }
+                    }
+                    val best = scores.maxOfOrNull { it.second } ?: 0f
+                    scores.filter { it.second >= best - 0.035f }.sortedByDescending { it.second }.map { it.first }
+                }
+                val cards = ids.chunked(400).flatMap { dao.visualCards(it, cat) }.associateBy { it.id }
+                visualIds = cards.keys
+                shots = textHits + ids.mapNotNull { cards[it] }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                emptyList()
+                searchError = true
+                shots = emptyList()
+            } finally {
+                searching = false
             }
-            val qv = withContext(Dispatchers.Default) { TextVec.embed(this@MainActivity, query) }
-            if (qv == null) {
-                shots = textHits
-                return@LaunchedEffect
-            }
-            val packed = Vec.pack(qv)
-            val all = EmbCache.get(dao)
-            val sims = withContext(Dispatchers.Default) {
-                val scored = all.mapNotNull { e -> e.emb?.let { b -> e.id to Vec.cos(packed, b) } }
-                    .sortedByDescending { it.second }
-                if (scored.isEmpty()) return@withContext emptyList()
-                // only clearly confident matches: weak similarity is noise, not meaning
-                val best = scored.first().second
-                scored.filter { it.second >= 0.26f && it.second >= best - 0.035f }.take(60)
-            }
-            val textIds = textHits.map { it.id }.toSet()
-            val visual = if (sims.isEmpty()) emptyList()
-            else dao.byIds(sims.map { it.first }).filter { it.id !in textIds }
-            val order = sims.map { it.first }.withIndex().associate { it.value to it.index }
-            // what the screenshot literally says wins over what it looks like
-            shots = textHits + visual.sortedBy { order[it.id] ?: Int.MAX_VALUE }
         }
 
         Box(Modifier.fillMaxSize().background(Bg)) {
@@ -281,15 +255,15 @@ class MainActivity : ComponentActivity() {
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("חיפוש בכל הסקרינשוטים...") },
+                    placeholder = { Text(cat?.let { "חיפוש בתוך $it" } ?: "חיפוש בכל הסקרינשוטים...") },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp)
                 )
                 // compact progress: one ring per stage
                 val total = fast.second
-                val doneCount = fast.first
+                val doneCount = deep
                 val pct = if (total > 0) doneCount.toFloat() / total else 0f
-                val scanning = total > 0 && doneCount < total
+                val scanning = total > 0 && doneCount + failed < total
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -306,6 +280,7 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f)) {
                         Text(
                             if (total == 0) "מחפש סקרינשוטים..."
+                            else if (failed > 0) "$doneCount מתוך $total · $failed נכשלו"
                             else if (scanning) "$doneCount מתוך $total"
                             else "הכל מוכן · $total",
                             fontSize = 12.sp, color = Color.White
@@ -343,6 +318,14 @@ class MainActivity : ComponentActivity() {
                         AssistChip(onClick = { showRule = true }, label = { Text("+ קטגוריה") })
                     }
                 }
+                if (query.isNotBlank()) {
+                    Text(when {
+                        searchError -> "החיפוש נכשל. נסה שוב"
+                        searching -> "מחפש…"
+                        shots.isEmpty() -> "לא נמצאו תוצאות"
+                        else -> "טקסט ותגיות · ${shots.size - visualIds.size}    דמיון חזותי · ${visualIds.size}"
+                    }, color = Accent, fontSize = 13.sp)
+                }
                 LazyVerticalGrid(columns = GridCells.Fixed(3)) {
                     itemsIndexed(shots, key = { _, s -> s.id }) { idx, s ->
                         AsyncImage(
@@ -378,8 +361,8 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    listOfNotNull(s.category, s.source).joinToString(" · ").ifBlank { "לא מסווג" },
-                                    color = Color.White, fontSize = 13.sp
+                                    listOfNotNull(s.category, s.source, if (s.id in visualIds) "דמיון חזותי" else null).joinToString(" · ").ifBlank { "לא מסווג" },
+                                    color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { assign = s }) { Text("שנה קטגוריה") }
                             }
@@ -494,6 +477,22 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     Column {
                         Row {
+                            if (failed > 0) TextButton(onClick = {
+                                scope.launch {
+                                    dao.retryFailed()
+                                    ScanWorker.followUp(this@MainActivity)
+                                }
+                                showAbout = false
+                            }) { Text("נסה שוב ($failed)") }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    dao.upgradeOcr()
+                                    ScanWorker.followUp(this@MainActivity)
+                                }
+                                showAbout = false
+                            }) { Text("שפר קריאת צילומים ישנים") }
+                        }
+                        Row {
                             TextButton(onClick = { exporter.launch("screenote-backup.db") }) { Text("גבה") }
                             TextButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("שחזר") }
                             when {
@@ -573,8 +572,8 @@ class MainActivity : ComponentActivity() {
                                 var moved = 0
                                 for (k in kw.split(",").map { Ocr.norm(it.trim()) }.filter { it.isNotBlank() }) {
                                     for (s in dao.candidates(k)) {
-                                        if (Categorizer.wordMatch(s.norm ?: "", k) && s.category != name.trim()) {
-                                            dao.update(s.copy(category = name.trim()))
+                                        if (s.userCat == null && Categorizer.wordMatch(s.norm ?: "", k) && s.category != name.trim()) {
+                                            dao.setAutoCat(s.id, name.trim())
                                             moved++
                                         }
                                     }

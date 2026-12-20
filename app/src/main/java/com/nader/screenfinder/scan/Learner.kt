@@ -8,7 +8,6 @@ import com.nader.screenfinder.data.ShotDao
  * One correction teaches the app about a whole family of shots.
  */
 object Learner {
-    private const val STRONG = 0.90f   // confident enough to override an automatic guess
     private const val WEAK = 0.82f     // enough to fill in an unclassified shot
 
     suspend fun run(dao: ShotDao): Int {
@@ -29,7 +28,7 @@ object Learner {
             val cat = bestCat ?: continue
             if (cat == s.category) continue
             val unclassified = s.category == null || s.category == "לא מסווג"
-            if (best >= STRONG || (unclassified && best >= WEAK)) {
+            if (unclassified && best >= WEAK) {
                 dao.setAutoCat(s.id, cat)
                 applied++
             }
