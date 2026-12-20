@@ -85,7 +85,7 @@ object Scanner {
             c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val prefs = c.getSharedPreferences("sf", Context.MODE_PRIVATE)
-        val suspect = cur.isEmpty() || gone.size > 10 && gone.size * 4 > known.size
+        val suspect = known.size > 1 && (cur.isEmpty() || gone.size * 4 > known.size)
         val signature = gone.sorted().hashCode().toString()
         if (suspect && prefs.getString("missingBatch", null) != signature) {
             prefs.edit().putString("missingBatch", signature).apply()

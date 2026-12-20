@@ -12,6 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -169,6 +172,7 @@ class MainActivity : ComponentActivity() {
         var showRule by remember { mutableStateOf(false) }
         var showAbout by remember { mutableStateOf(false) }
         var assign by remember { mutableStateOf<CardShot?>(null) }
+        var inspect by remember { mutableStateOf<Long?>(null) }
         var viewer by remember { mutableStateOf<Int?>(null) }
         var tick by remember { mutableStateOf(0) }
         var brainReady by remember { mutableStateOf(Brain.available(this)) }
@@ -248,7 +252,7 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize().background(Bg)) {
             Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
                 Text(
-                    "Screenote",
+                    if (BuildConfig.DEBUG) "Screenote Preview" else "Screenote",
                     fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White,
                     modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
                 )
@@ -365,6 +369,7 @@ class MainActivity : ComponentActivity() {
                                     listOfNotNull(s.category, s.source, if (s.id in visualIds) "דמיון חזותי" else null).joinToString(" · ").ifBlank { "לא מסווג" },
                                     color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
+                                TextButton(onClick = { inspect = s.id }) { Text("טקסט") }
                                 TextButton(onClick = { assign = s }) { Text("שנה קטגוריה") }
                             }
                         }
@@ -379,6 +384,37 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        inspect?.let { id ->
+            var detail by remember(id) { mutableStateOf("טוען…") }
+            LaunchedEffect(id) {
+                val row = dao.one(id)
+                detail = listOfNotNull(
+                    if (row?.failed == true) "הסריקה לא הסתיימה בהצלחה" else null,
+                    row?.text?.takeIf { it.isNotBlank() } ?: "לא זוהה טקסט"
+                ).joinToString("\n\n")
+            }
+            AlertDialog(
+                onDismissRequest = { inspect = null },
+                title = { Text("טקסט מהצילום") },
+                text = {
+                    SelectionContainer {
+                        Text(detail, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        scope.launch {
+                            dao.retryOne(id)
+                            ScanWorker.followUp(this@MainActivity)
+                            Toast.makeText(this@MainActivity, "הצילום נוסף לתור הסריקה", Toast.LENGTH_SHORT).show()
+                        }
+                        inspect = null
+                    }) { Text("סרוק צילום זה מחדש") }
+                },
+                dismissButton = { TextButton(onClick = { inspect = null }) { Text("סגור") } }
+            )
+        }
+
         // assign a shot to a category - and teach the app from it
         val target = assign
         if (target != null) {
@@ -387,9 +423,10 @@ class MainActivity : ComponentActivity() {
                 if (name.isBlank()) return
                 scope.launch {
                     dao.setUserCat(target.id, name.trim())
+                    shots = shots.map { if (it.id == target.id) it.copy(category = name.trim()) else it }
                     Toast.makeText(
                         this@MainActivity,
-                        "נשמר. תמונות דומות יסווגו כך גם הן",
+                        "נשמר. הסיווג יעזור בזיהוי תמונות שטרם סווגו",
                         Toast.LENGTH_SHORT
                     ).show()
                     ScanWorker.enqueue(this@MainActivity)

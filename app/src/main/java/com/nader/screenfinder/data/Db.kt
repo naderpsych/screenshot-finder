@@ -96,6 +96,9 @@ interface ShotDao {
     @Query("UPDATE shots SET failed=0, deepDone=0 WHERE failed=1")
     suspend fun retryFailed()
 
+    @Query("UPDATE shots SET failed=0, deepDone=0 WHERE id=:id")
+    suspend fun retryOne(id: Long)
+
     @Query("UPDATE shots SET deepDone=0 WHERE ocrVersion=0 AND scanned=1")
     suspend fun upgradeOcr()
 

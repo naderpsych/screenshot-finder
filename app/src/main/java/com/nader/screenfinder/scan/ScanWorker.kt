@@ -156,7 +156,6 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             } ?: bmp
             val emb = Meter.time(Meter.clip) { Clip.embed(c, view) }
-            checkNotNull(emb) { "Visual model unavailable" }
             val mlLabels = if (text.length < 80) Ocr.labels(view) else emptyList()
             if (view !== bmp) view.recycle()
 
@@ -184,13 +183,14 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         source = src,
                         scanned = true,
                         heavyOcr = true,
-                        emb = emb?.let { Vec.pack(it) },
+                        emb = emb?.let { Vec.pack(it) } ?: s.emb,
                         clipDone = emb != null,
-                        failed = false, ocrVersion = 1,
-                        deepDone = true
+                        failed = emb == null, ocrVersion = 1,
+                        deepDone = emb != null
                     )
                 )
             }
+            checkNotNull(emb) { "Visual model unavailable" }
         } finally {
             bmp.recycle()
         }

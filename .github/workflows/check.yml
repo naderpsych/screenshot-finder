@@ -29,11 +29,29 @@ jobs:
           curl -fsSL -o app/src/main/assets/tessdata/heb.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/heb.traineddata
           curl -fsSL -o app/src/main/assets/tessdata/ara.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Prepare CLIP model (on-device AI, nothing sent out at runtime)
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet transformers onnx onnxscript onnxruntime onnxconverter-common pillow wordfreq
+          python prepare_clip.py
+
       - name: Emulator test (real Android, OCR + search + recovery)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
           arch: x86_64
           target: google_apis
-          script: gradle connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.nader.screenfinder.ReliabilityTest
-
+          script: gradle connectedDebugAndroidTest
+      - name: Assemble isolated preview
+        run: |
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk Screenote-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Screenote-Preview
+          path: Screenote-Preview.apk
+          compression-level: 0
