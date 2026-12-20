@@ -1,0 +1,91 @@
+package com.nader.screenfinder
+
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import com.nader.screenfinder.data.*
+import com.nader.screenfinder.scan.Ocr
+import com.nader.screenfinder.scan.Scanner
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+
+class ReliabilityTest {
+    private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+    @get:Rule val perm: GrantPermissionRule =
+        GrantPermissionRule.grant(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    @Test fun databaseBehaviour(): Unit = runBlocking {
+        val db = Db.temporary(ctx, "test.db")
+        try {
+            val dao = db.dao()
+            val rows = (1L..1050L).map { Shot(it, "test$it", it, norm = "החתול القطة",
+                category = if (it == 1L) "B" else "A") }
+            dao.insertAll(rows)
+            assertEquals(1050, dao.browse(null).size)
+            assertEquals(1049, dao.search(SearchTerms.build("חתול")!!, "A").size)
+            assertEquals(1, dao.search(SearchTerms.build("قطة")!!, "B").size)
+            dao.setUserCat(1, "manual")
+            dao.saveScan(rows.first().copy(category = "auto", scanned = true, deepDone = true))
+            assertEquals("manual", dao.one(1)?.category)
+            dao.markFailed(1050)
+            assertEquals(1049L, dao.unscanned(1).single().id)
+            dao.retryFailed()
+            assertEquals(1050L, dao.unscanned(1).single().id)
+        } finally {
+            db.close()
+            ctx.deleteDatabase("test.db")
+        }
+    }
+
+    @Test fun longImageAndRestore(): Unit = runBlocking {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "Screenshot_20241101_120000_Demo.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Screenshots")
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+        val file = File(ctx.cacheDir, "roundtrip.db")
+        val dao = Db.get(ctx).dao()
+        val id = android.content.ContentUris.parseId(uri)
+        try {
+            val bmp = Bitmap.createBitmap(1080, 5200, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 56f }
+            canvas.drawText("First chocolate recipe", 60f, 200f, paint)
+            canvas.drawText("Last vanilla recipe", 60f, 5040f, paint)
+            ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+            val text = Ocr.read(ctx, id, 650).first.lowercase()
+            assertTrue(text, "chocolate" in text && "vanilla" in text)
+            Scanner.diff(ctx, dao)
+            dao.setUserCat(id, "original")
+            val backup = Uri.fromFile(file)
+            val result = Backup.export(ctx, backup)
+            assertTrue(result, result.contains("נשמר") && !result.contains("נכשלה"))
+            dao.delete(listOf(id))
+            val restored = Backup.import(ctx, backup)
+            assertTrue(restored, restored.contains("הסתיים"))
+            assertEquals("original", dao.one(id)?.userCat)
+            dao.setUserCat(id, "new")
+            Backup.import(ctx, backup)
+            assertEquals("new", dao.one(id)?.userCat)
+            file.writeBytes(ByteArray(8192))
+            assertTrue(Backup.import(ctx, backup).contains("נכשלה"))
+            assertEquals("new", dao.one(id)?.userCat)
+        } finally {
+            ctx.contentResolver.delete(uri, null, null)
+            dao.delete(listOf(id))
+            file.delete()
+        }
+    }
+}
