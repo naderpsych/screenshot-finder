@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
             if (uri != null) scope.launch {
                 val msg = Backup.import(this@MainActivity, uri)
+                ScanWorker.followUp(this@MainActivity)
                 tick++
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
@@ -251,9 +252,9 @@ class MainActivity : ComponentActivity() {
                 val ids = if (qv == null) emptyList() else withContext(Dispatchers.Default) {
                     val packed = Vec.pack(qv)
                     val seen = textHits.mapTo(HashSet()) { it.id }
-                    val selected = cat
+                    val selected = cat?.let { dao.browse(it).mapTo(HashSet()) { card -> card.id } }
                     val scores = dao.allEmb().mapNotNull { e ->
-                        if (e.id in seen || (selected != null && selected != e.category)) null
+                        if (e.id in seen || (selected != null && e.id !in selected)) null
                         else e.emb?.let { e.id to Vec.cos(packed, it) }?.takeIf { it.second >= 0.26f }
                     }
                     val best = scores.maxOfOrNull { it.second } ?: 0f
@@ -399,7 +400,7 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    listOfNotNull(s.category, s.source, if (s.id in visualIds) "דמיון חזותי" else null).joinToString(" · ").ifBlank { "לא מסווג" },
+                                    listOfNotNull(s.category, s.secondary, s.source, if (s.id in visualIds) "דמיון חזותי" else null).joinToString(" · ").ifBlank { "לא מסווג" },
                                     color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { inspect = s.id }) { Text("טקסט") }
@@ -456,7 +457,7 @@ class MainActivity : ComponentActivity() {
                 if (name.isBlank()) return
                 scope.launch {
                     dao.setUserCat(target.id, name.trim())
-                    shots = shots.map { if (it.id == target.id) it.copy(category = name.trim()) else it }
+                    shots = shots.map { if (it.id == target.id) it.copy(category = name.trim(), secondary = null) else it }
                     Toast.makeText(
                         this@MainActivity,
                         "נשמר. הסיווג יעזור בזיהוי תמונות שטרם סווגו",

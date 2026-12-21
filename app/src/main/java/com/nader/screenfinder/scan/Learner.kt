@@ -26,7 +26,7 @@ object Learner {
                 }
             }
             val cat = bestCat ?: continue
-            if (cat == s.category) continue
+            if (cat == s.category || cat == "מתכונים") continue
             val unclassified = s.category == null || s.category == "לא מסווג"
             if (unclassified && best >= WEAK) {
                 dao.setAutoCat(s.id, cat)
@@ -97,7 +97,7 @@ object Grouper {
                 .filter { it.value >= family.size * 0.6 }
                 .maxByOrNull { it.value * 1000 + it.key.length }
                 ?.key ?: continue
-            if (name in taken) continue
+            if (name in taken || name == "מתכונים") continue
             taken.add(name)
             for (s in family) dao.setAutoCat(s.id, name)
             named++

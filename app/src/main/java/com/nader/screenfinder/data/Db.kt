@@ -41,7 +41,9 @@ data class Shot(
     /** category set by the user - locks the shot and teaches the app */
     val userCat: String? = null,
     @ColumnInfo(defaultValue = "0") val failed: Boolean = false,
-    @ColumnInfo(defaultValue = "0") val ocrVersion: Int = 0
+    @ColumnInfo(defaultValue = "0") val ocrVersion: Int = 0,
+    val secondary: String? = null,
+    @ColumnInfo(defaultValue = "0") val layoutVersion: Int = 0
 ) {
     override fun equals(other: Any?) = other is Shot && other.id == id
     override fun hashCode() = id.hashCode()
@@ -63,7 +65,7 @@ data class UserRule(
     val keywords: String
 )
 
-data class CardShot(val id: Long, val category: String?, val source: String?)
+data class CardShot(val id: Long, val category: String?, val source: String?, val secondary: String? = null)
 data class CatCount(val category: String?, val cnt: Int)
 data class IdEmb(val id: Long, val emb: ByteArray?, val category: String?)
 
@@ -102,21 +104,28 @@ interface ShotDao {
     @Query("UPDATE shots SET deepDone=0 WHERE ocrVersion=0 AND scanned=1")
     suspend fun upgradeOcr()
 
+    @Query("SELECT * FROM shots WHERE scanned=1 AND layoutVersion=0 AND category='מתכונים' AND userCat IS NULL AND id>:after ORDER BY id LIMIT 24")
+    suspend fun oldRecipes(after: Long): List<Shot>
+
+    @Query("UPDATE shots SET category=:category, secondary=:other, source=:source, layoutVersion=1 WHERE id=:id AND category='מתכונים' AND userCat IS NULL AND layoutVersion=0")
+    suspend fun fixRecipe(id: Long, category: String, other: String?, source: String?)
+
+
     @Query("SELECT * FROM shots WHERE failed=0 AND ocrVersion=-1 LIMIT 1")
     suspend fun priority(): Shot?
 
     @Query("SELECT COUNT(*) FROM shots WHERE failed=1 AND scanned=0")
     suspend fun fastFailures(): Int
 
-    @Query("UPDATE shots SET scanned=1, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
-    suspend fun saveQuick(id: Long, text: String, norm: String, category: String, source: String?)
+    @Query("UPDATE shots SET scanned=1, layoutVersion=1, secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
+    suspend fun saveQuick(id: Long, text: String, norm: String, category: String, source: String?, other: String? = null)
 
 
     @Transaction
     suspend fun saveScan(result: Shot) {
         val current = one(result.id) ?: return
         if (current.name != result.name || current.date != result.date) return
-        update(result.copy(userCat = current.userCat, category = current.userCat ?: result.category))
+        update(result.copy(secondary = if (current.userCat == null) result.secondary else null, userCat = current.userCat, category = current.userCat ?: result.category))
     }
 
     @Query("UPDATE shots SET category=COALESCE(userCat,:category,category), labels=:labels WHERE id=:id")
@@ -143,16 +152,16 @@ interface ShotDao {
     suspend fun countOrganized(): Int
 
     // ---- browsing / search ----
-    @Query("SELECT id,category,source FROM shots WHERE (:cat IS NULL OR category=:cat) ORDER BY date DESC,id DESC")
+    @Query("SELECT id,category,source,secondary FROM shots WHERE (:cat IS NULL OR category=:cat OR secondary=:cat) ORDER BY date DESC,id DESC")
     suspend fun browse(cat: String?): List<CardShot>
 
-    @Query("SELECT s.id,s.category,s.source FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q AND (:cat IS NULL OR s.category=:cat) ORDER BY s.date DESC,s.id DESC")
+    @Query("SELECT s.id,s.category,s.source,s.secondary FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q AND (:cat IS NULL OR s.category=:cat OR s.secondary=:cat) ORDER BY s.date DESC,s.id DESC")
     suspend fun search(q: String, cat: String? = null): List<CardShot>
 
-    @Query("SELECT id,category,source FROM shots WHERE id IN (:ids) AND (:cat IS NULL OR category=:cat)")
+    @Query("SELECT id,category,source,secondary FROM shots WHERE id IN (:ids) AND (:cat IS NULL OR category=:cat OR secondary=:cat)")
     suspend fun visualCards(ids: List<Long>, cat: String?): List<CardShot>
 
-    @Query("SELECT category, COUNT(*) cnt FROM shots WHERE scanned=1 GROUP BY category ORDER BY cnt DESC")
+    @Query("SELECT category, COUNT(*) cnt FROM (SELECT category FROM shots WHERE scanned=1 UNION ALL SELECT secondary AS category FROM shots WHERE scanned=1 AND secondary IS NOT NULL AND secondary != category) GROUP BY category ORDER BY cnt DESC")
     suspend fun cats(): List<CatCount>
 
     // ---- user rules ----
@@ -175,7 +184,7 @@ interface ShotDao {
     suspend fun allInCategory(c: String): List<Shot>
 
     // ---- learning from the user ----
-    @Query("UPDATE shots SET userCat=:c, category=:c WHERE id=:id")
+    @Query("UPDATE shots SET userCat=:c, category=:c, secondary=NULL WHERE id=:id")
     suspend fun setUserCat(id: Long, c: String)
 
     @Query("SELECT id, emb, userCat AS category FROM shots WHERE userCat IS NOT NULL AND emb IS NOT NULL")
@@ -221,7 +230,7 @@ interface ShotDao {
     suspend fun needBrain(n: Int): List<Shot>
 }
 
-@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 4, exportSchema = false)
+@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 5, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): ShotDao
 
@@ -250,16 +259,23 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        private val M45 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shots ADD COLUMN secondary TEXT")
+                db.execSQL("ALTER TABLE shots ADD COLUMN layoutVersion INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun temporary(c: Context, name: String): Db =
             Room.databaseBuilder(c, Db::class.java, name)
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(M12, M23, M34).build()
+                .addMigrations(M12, M23, M34, M45).build()
 
         @Volatile
         private var inst: Db? = null
         fun get(c: Context): Db = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, Db::class.java, "shots.db")
-                .addMigrations(M12, M23, M34)
+                .addMigrations(M12, M23, M34, M45)
                 .build().also { inst = it }
         }
     }

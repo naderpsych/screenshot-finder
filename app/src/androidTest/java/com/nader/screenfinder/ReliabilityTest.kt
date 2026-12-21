@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20002","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20002, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20002", "20001")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20003","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20003, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20003", "20002")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -40,6 +40,13 @@ class ReliabilityTest {
             assertEquals(1050, dao.browse(null).size)
             assertEquals(1049, dao.search(SearchTerms.build("חתול")!!, "A").size)
             assertEquals(1, dao.search(SearchTerms.build("قطة")!!, "B").size)
+            dao.saveQuick(4, "Dual post", "dual post", "A", null, "C")
+            assertEquals(4L, dao.browse("C").single().id)
+            assertEquals(4L, dao.search("dual*", "C").single().id)
+            assertEquals(1, dao.cats().single { it.category == "C" }.cnt)
+            dao.setUserCat(4, "A")
+            assertTrue(dao.browse("C").isEmpty())
+            dao.update(rows[3])
             dao.setUserCat(1, "manual")
             dao.saveQuick(1, "cake", "cake", "auto", null)
             assertEquals("manual", dao.one(1)?.category)

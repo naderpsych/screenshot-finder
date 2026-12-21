@@ -28,10 +28,6 @@ object Categorizer {
             3 to listOf("אוניברסיטה", "סילבוס", "סמסטר", "התמחות"),
             2 to listOf("תואר", "פסיכולוג", "סטודנט", "מטלה", "קורס", "מרצה", "בחינה")
         ),
-        "מתכונים" to listOf(
-            3 to listOf("מתכון", "אופן הכנה", "מצרכים", "recette", "ingredients", "recipe", "المكونات", "طريقة التحضير"),
-            1 to listOf("כפית", "כוס קמח", "מחממים תנור", "preheat", "רכיבים", "אופים", "מערבבים")
-        ),
         "קבלות וקניות" to listOf(
             3 to listOf("חשבונית", "סהכ לתשלום", "אישור תשלום", "אישור הזמנה", "receipt", "invoice"),
             1 to listOf("קבלה", "שח", "₪", "לתשלום", "משלוח")
@@ -63,6 +59,13 @@ object Categorizer {
         fun add(cat: String, pts: Int) {
             score.merge(cat, pts, Int::plus)
         }
+        if (Recipe.matches(n)) add("מתכונים", 6)
+        if (listOf("דרושים", "דרושות", "מגייסים", "מגייס ", "we are hiring", "now hiring", "משרה פנויה").any { it in n })
+            add("דרושים", 7)
+        if (listOf("פסיכולוגים ופסיכולוגיות", "פסיכותרפיה", "פסיכואנליזה", "התמחות בפסיכולוגיה").any { it in n })
+            add("פסיכולוגיה", 4)
+        if (listOf("גיימרים", "rdr2", "kingdom come deliverance", "playstation", "xbox").any { it in n })
+            add("גיימינג", 4)
         if (fileApp != null && chatApps.any { fileApp.lowercase().contains(it) }) add("שיחות", 4)
         for ((cat, groups) in evidence) {
             for ((w, words) in groups) {
