@@ -23,6 +23,13 @@ class ReliabilityTest {
     @get:Rule val perm: GrantPermissionRule =
         GrantPermissionRule.grant(android.Manifest.permission.READ_EXTERNAL_STORAGE)
 
+    @Test fun channelFiltering() {
+        val digest = "a".repeat(64)
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20002","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20002, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20002", "20001")))
+    }
+
     @Test fun databaseBehaviour(): Unit = runBlocking {
         val db = Db.temporary(ctx, "test.db")
         try {
@@ -34,6 +41,11 @@ class ReliabilityTest {
             assertEquals(1049, dao.search(SearchTerms.build("חתול")!!, "A").size)
             assertEquals(1, dao.search(SearchTerms.build("قطة")!!, "B").size)
             dao.setUserCat(1, "manual")
+            dao.saveQuick(1, "cake", "cake", "auto", null)
+            assertEquals("manual", dao.one(1)?.category)
+            assertEquals(1L, dao.needDeep(1).single().id)
+            dao.retryOne(1)
+            assertEquals(1L, dao.priority()?.id)
             dao.saveScan(rows.first().copy(category = "auto", scanned = true, deepDone = true))
             assertEquals("manual", dao.one(1)?.category)
             dao.markFailed(1050)

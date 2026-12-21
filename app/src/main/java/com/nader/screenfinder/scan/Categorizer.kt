@@ -15,6 +15,8 @@ object Categorizer {
 
     fun source(text: String): String? {
         val lower = text.lowercase()
+        if (lower.lineSequence().take(6).any { it.trim() == "הארץ" } &&
+            ("דקות קריאה" in lower || "פורסם" in lower)) return "הארץ"
         for ((k, v) in sites) if (lower.contains(k)) return v
         val m = Regex("([a-z0-9-]{3,})\\.(co\\.il|com|net|org|fr)").find(lower)
         return m?.value
@@ -27,7 +29,7 @@ object Categorizer {
             2 to listOf("תואר", "פסיכולוג", "סטודנט", "מטלה", "קורס", "מרצה", "בחינה")
         ),
         "מתכונים" to listOf(
-            3 to listOf("מתכון", "אופן הכנה", "מצרכים", "recette", "ingredients"),
+            3 to listOf("מתכון", "אופן הכנה", "מצרכים", "recette", "ingredients", "recipe", "المكونات", "طريقة التحضير"),
             1 to listOf("כפית", "כוס קמח", "מחממים תנור", "preheat", "רכיבים", "אופים", "מערבבים")
         ),
         "קבלות וקניות" to listOf(
@@ -68,11 +70,23 @@ object Categorizer {
             }
         }
         if (src != null && sites.containsValue(src)) add("כתבות", 3)
+        if (listOf("restaurant", "מסעדה", "הזמנת שולחן", "مطعم", "book a table").any { it in n }) {
+            val city = when {
+                listOf("תל אביב", "תל-אביב", "tel aviv", "تل أبيب").any { it in n } -> "תל אביב"
+                listOf("וינה", "vienna", "wien", "فيينا").any { it in n } -> "וינה"
+                listOf("פריז", "paris", "باريس").any { it in n } -> "פריז"
+                else -> null
+            }
+            add(if (city == null) "מסעדות" else "מסעדות · $city", 5)
+        }
         val lbl = labels.map { it.lowercase() }
         if (n.length < 60 && lbl.any { it in foodLabels }) add("אוכל", 3)
 
         val best = score.entries.maxByOrNull { it.value }
-        if (best != null && best.value >= 3) return best.key to src
+        if (best != null && best.value >= 3) {
+            if (best.key == "כתבות" && src != null) return "כתבות · $src" to src
+            return best.key to src
+        }
         return "לא מסווג" to src
     }
 }

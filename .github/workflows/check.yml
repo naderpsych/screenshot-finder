@@ -1,9 +1,10 @@
 name: Screenote checks
 on:
   push:
-    branches: [screenote-reliability]
+    branches: [screenote-fast]
 permissions:
   contents: read
+  actions: read
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -23,22 +24,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Download Tesseract language data
+      - name: Reuse verified model assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p app/src/main/assets/tessdata
-          curl -fsSL -o app/src/main/assets/tessdata/heb.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/heb.traineddata
-          curl -fsSL -o app/src/main/assets/tessdata/ara.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Prepare CLIP model (on-device AI, nothing sent out at runtime)
-        run: |
-          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet transformers onnx onnxscript onnxruntime onnxconverter-common pillow wordfreq
-          python prepare_clip.py
-
+          gh api repos/naderpsych/screenshot-finder/actions/artifacts/17393851607/zip > preview.zip
+          echo 'e7056f59561cbb4e39552d3fee6b2c15bed727dcc81d366bedc6a87009556e11  preview.zip' | sha256sum -c -
+          unzip preview.zip Screenote-Preview.apk
+          unzip -o Screenote-Preview.apk 'assets/clip/*' 'assets/tessdata/*' -d app/src/main
       - name: Emulator test (real Android, OCR + search + recovery)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -46,12 +39,17 @@ jobs:
           arch: x86_64
           target: google_apis
           script: gradle connectedDebugAndroidTest
-      - name: Assemble isolated preview
-        run: |
-          gradle assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk Screenote-Preview.apk
+      - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: Screenote-Preview
-          path: Screenote-Preview.apk
+          name: Fast-Unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
           compression-level: 0
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" apksigner.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AndroidSigner
+          path: apksigner.jar

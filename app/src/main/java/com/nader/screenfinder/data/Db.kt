@@ -96,11 +96,21 @@ interface ShotDao {
     @Query("UPDATE shots SET failed=0, deepDone=0 WHERE failed=1")
     suspend fun retryFailed()
 
-    @Query("UPDATE shots SET failed=0, deepDone=0 WHERE id=:id")
+    @Query("UPDATE shots SET failed=0, deepDone=0, ocrVersion=-1 WHERE id=:id")
     suspend fun retryOne(id: Long)
 
     @Query("UPDATE shots SET deepDone=0 WHERE ocrVersion=0 AND scanned=1")
     suspend fun upgradeOcr()
+
+    @Query("SELECT * FROM shots WHERE failed=0 AND ocrVersion=-1 LIMIT 1")
+    suspend fun priority(): Shot?
+
+    @Query("SELECT COUNT(*) FROM shots WHERE failed=1 AND scanned=0")
+    suspend fun fastFailures(): Int
+
+    @Query("UPDATE shots SET scanned=1, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
+    suspend fun saveQuick(id: Long, text: String, norm: String, category: String, source: String?)
+
 
     @Transaction
     suspend fun saveScan(result: Shot) {
@@ -129,7 +139,7 @@ interface ShotDao {
     suspend fun countDeep(): Int
 
     /** shots that already landed in a real category, not the provisional one and not unclassified */
-    @Query("SELECT COUNT(*) FROM shots WHERE deepDone=1 AND category IS NOT NULL AND category != 'לא מסווג'")
+    @Query("SELECT COUNT(*) FROM shots WHERE scanned=1 AND category IS NOT NULL AND category != 'לא מסווג'")
     suspend fun countOrganized(): Int
 
     // ---- browsing / search ----

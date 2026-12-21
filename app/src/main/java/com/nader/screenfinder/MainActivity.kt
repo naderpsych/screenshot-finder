@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Text(
-                    "${(pct * 100).toInt()}%",
+                    if (pct > 0 && pct < 0.01f) "<1%" else "${(pct * 100).toInt()}%",
                     fontSize = 10.sp,
                     color = if (active) Color.White else Color(0xFF6B7383)
                 )
@@ -169,6 +169,10 @@ class MainActivity : ComponentActivity() {
         var searchError by remember { mutableStateOf(false) }
         var visualIds by remember { mutableStateOf(emptySet<Long>()) }
         val prefs = remember { getSharedPreferences("sf", MODE_PRIVATE) }
+        var extended by remember { mutableStateOf(prefs.getBoolean("extended", false)) }
+        var precise by remember { mutableStateOf(prefs.getBoolean("precise", false)) }
+        var quickFailed by remember { mutableStateOf(0) }
+        var rate by remember { mutableStateOf("") }
         var showRule by remember { mutableStateOf(false) }
         var showAbout by remember { mutableStateOf(false) }
         var assign by remember { mutableStateOf<CardShot?>(null) }
@@ -198,18 +202,37 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
+            var start = android.os.SystemClock.elapsedRealtime()
+            var baseline = -1
+            var wasDeep = false
             while (true) {
                 fast = dao.countScanned() to dao.countAll()
                 deep = dao.countDeep()
                 organized = dao.countOrganized()
                 failed = dao.failedCount()
+                quickFailed = dao.fastFailures()
+                val now = android.os.SystemClock.elapsedRealtime()
+                val second = fast.first + quickFailed >= fast.second && extended
+                val n = if (second) deep else fast.first
+                if (baseline < 0 || second != wasDeep || n < baseline || fast.second == 0) {
+                    baseline = n
+                    start = now
+                    wasDeep = second
+                    rate = ""
+                } else if (now - start >= 15000) {
+                    val speed = (n - baseline) * 60000L / (now - start)
+                    rate = if (speed > 0) "$speed לדקה · כ-${(fast.second - n).coerceAtLeast(0) / speed + 1} דק׳" else ""
+                    if (now - start >= 60000) { baseline = n; start = now }
+                }
                 cats = dao.cats()
                 val filled = cats.mapNotNull { it.category }.toSet()
                 emptyCats = dao.rules().map { it.name }.distinct().filter { it !in filled }
                 delay(3000)
             }
         }
-        LaunchedEffect(query, cat, tick, fast, deep, cats, failed, viewer != null) {
+        val liveSearch = query.isNotBlank() || cat != null
+        LaunchedEffect(query, cat, tick, fast.second, if (liveSearch) fast.first else 0,
+            if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null) {
             if (viewer != null) return@LaunchedEffect
             searching = true
             searchError = false
@@ -252,7 +275,7 @@ class MainActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize().background(Bg)) {
             Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
                 Text(
-                    if (BuildConfig.DEBUG) "Screenote Preview" else "Screenote",
+                    "Screenote Fast",
                     fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White,
                     modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
                 )
@@ -266,9 +289,10 @@ class MainActivity : ComponentActivity() {
                 )
                 // compact progress: one ring per stage
                 val total = fast.second
-                val doneCount = deep
+                val second = fast.first + quickFailed >= total && extended
+                val doneCount = if (second) deep else fast.first
                 val pct = if (total > 0) doneCount.toFloat() / total else 0f
-                val scanning = total > 0 && doneCount + failed < total
+                val scanning = total > 0 && doneCount + (if (second) failed else quickFailed) < total
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -277,7 +301,7 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Ring(pct, "סריקה", active = scanning || pct >= 1f)
+                    Ring(pct, if (second) "מורחבת" else "לטינית", active = scanning || pct >= 1f)
                     Ring(
                         if (total > 0) organized.toFloat() / total else 0f,
                         "מסווגות", active = organized > 0
@@ -287,14 +311,23 @@ class MainActivity : ComponentActivity() {
                             if (total == 0) "מחפש סקרינשוטים..."
                             else if (failed > 0) "$doneCount מתוך $total · $failed נכשלו"
                             else if (scanning) "$doneCount מתוך $total"
-                            else "הכל מוכן · $total",
+                            else if (second) "הסריקה הסתיימה · $total" else "סריקה לטינית הושלמה · $total",
                             fontSize = 12.sp, color = Color.White
                         )
                         Text(
-                            "v${BuildConfig.VERSION_NAME} · ⓘ פרטים",
+                            if (scanning && rate.isNotBlank()) "$rate · ⓘ" else "v${BuildConfig.VERSION_NAME} · ⓘ פרטים",
                             fontSize = 10.sp, color = Color(0xFF8A94A6)
                         )
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (extended) "עברית, ערבית ותמונות אחרי הסריקה" else "טקסט לטיני בלבד",
+                        color = Accent, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        extended = !extended
+                        prefs.edit().putBoolean("extended", extended).apply()
+                        if (extended) ScanWorker.followUp(this@MainActivity)
+                    }) { Text(if (extended) "עצור הרחבה" else "הפעל הרחבה") }
                 }
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -465,24 +498,27 @@ class MainActivity : ComponentActivity() {
         if (showAbout) {
             AlertDialog(
                 onDismissRequest = { showAbout = false },
-                title = { Text("Screenote · גרסה ${BuildConfig.VERSION_NAME}") },
+                title = { Text("Screenote Fast · גרסה ${BuildConfig.VERSION_NAME}") },
                 text = {
                     LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                        item { UpdateButton() }
+                        item {
+                            Text("טקסט לטיני ${fast.first} · מורחבת $deep · כשלו $failed", color = Accent)
+                            TextButton(onClick = {
+                                precise = !precise
+                                prefs.edit().putBoolean("precise", precise).apply()
+                            }) { Text(if (precise) "דיוק מלא פעיל · עבור לסלקטיבי" else "זיהוי סלקטיבי · עבור לדיוק מלא") }
+                        }
                         item {
                             Text(
                                 "מוצא סקרינשוטים לפי מה שכתוב בהם ולפי מה שרואים בהם. " +
                                     "הכל קורה בטלפון - שום תמונה לא נשלחת לשום מקום, וגם לא נמחקת או משתנה: " +
                                     "לאפליקציה אין בכלל הרשאת כתיבה.\n\n" +
 
-                                    "שלב 1 · סיווג ראשוני (שניות)\n" +
-                                    "כל סקרינשוט נכנס לקטגוריה זמנית לפי האפליקציה שממנה צולם - פייסבוק, " +
-                                    "וואטסאפ, דפדפן. זה מגיע משם הקובץ ולא דורש סריקה, אבל זה רק פיגום " +
-                                    "שמתחלף בהמשך.\n\n" +
-
-                                    "שלב 2 · סריקה עמוקה (שעות, ברקע)\n" +
-                                    "לכל תמונה: קריאת הטקסט שבה בעברית, ערבית, אנגלית וצרפתית; זיהוי " +
-                                    "מה רואים בתמונה עצמה; והחלטה על קטגוריה אמיתית שמחליפה את הזמנית. " +
-                                    "אפשר לצאת מהאפליקציה - זה ממשיך, וממשיך מאיפה שהפסיק.\n\n" +
+                                    "הסריקה הראשונית קוראת טקסט לטיני בתצוגה מוקטנת. " +
+                                    "הפעל הרחבה כדי לקרוא עברית וערבית כשיש פחות מ־250 תווים לטיניים ולזהות תמונות. " +
+                                    "בדיוק מלא כל צילום נקרא במקטעים בכל השפות. זה איטי יותר. " +
+                                    "לצילום בודד בחר טקסט ואז סרוק מחדש.\\n\\n" +
 
                                     "שלב 3 · ארגון עצמי (אוטומטי)\n" +
                                     "האפליקציה מזהה משפחות של סקרינשוטים דומים ויוצרת להן קטגוריה בשם " +
@@ -524,11 +560,14 @@ class MainActivity : ComponentActivity() {
                             }) { Text("נסה שוב ($failed)") }
                             TextButton(onClick = {
                                 scope.launch {
+                                    precise = true
+                                    extended = true
+                                    prefs.edit().putBoolean("extended", true).putBoolean("precise", true).apply()
                                     dao.upgradeOcr()
                                     ScanWorker.followUp(this@MainActivity)
                                 }
                                 showAbout = false
-                            }) { Text("שפר קריאת צילומים ישנים") }
+                            }) { Text("סריקה מלאה לכל הישנים") }
                         }
                         Row {
                             TextButton(onClick = { exporter.launch("screenote-backup.db") }) { Text("גבה") }
@@ -562,6 +601,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = {
                                 val on = !prefs.getBoolean("turbo", false)
                                 prefs.edit().putBoolean("turbo", on).apply()
+                                ScanWorker.restart(this@MainActivity)
                                 Toast.makeText(
                                     this@MainActivity,
                                     if (on) "מצב מהיר - הטלפון עלול להיות איטי בזמן סריקה"
@@ -631,6 +671,42 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = { TextButton(onClick = { showRule = false }) { Text("ביטול") } }
             )
+        }
+    }
+
+    @Composable
+    private fun UpdateButton() {
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        var note by remember { mutableStateOf("") }
+        var release by remember { mutableStateOf<Updates.Release?>(null) }
+        var file by remember { mutableStateOf<java.io.File?>(null) }
+        Column {
+            TextButton(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        val next = release
+                        if (next == null) {
+                            note = "בודק…"
+                            release = withContext(Dispatchers.IO) { Updates.checkLatest() }
+                            note = release?.let { "עדכון זמין · ${it.size / 1000000} MB" } ?: "הגרסה מעודכנת"
+                        } else {
+                            val apk = file?.takeIf { it.exists() } ?: Updates.fetch(this@MainActivity, next) {
+                                note = "מוריד עדכון $it%"
+                            }
+                            file = apk
+                            note = if (Updates.install(this@MainActivity, apk)) "אשר את ההתקנה במסך של אנדרואיד"
+                                else "אפשר התקנה ממקור זה, חזור ולחץ על התקן"
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        note = "העדכון לא הושלם. בדוק חיבור ומקום פנוי ונסה שוב"
+                    } finally { busy = false }
+                }
+            }) { Text(if (file != null) "התקן" else if (release != null) "הורד והתקן" else "בדוק עדכונים") }
+            if (note.isNotEmpty()) Text(note, color = Accent, fontSize = 13.sp)
         }
     }
 }

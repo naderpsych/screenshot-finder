@@ -9,33 +9,19 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.nader.screenfinder"
+        applicationId = "com.nader.screenfinder.fast"
         minSdk = 26
         targetSdk = 34
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionCode = 20001
+        versionName = "2.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // modern phones are 64 bit; dropping the 32 bit copies of the native engines
         // cuts about a quarter of the download (x86_64 stays for the CI emulator)
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
-    signingConfigs {
-        create("rel") {
-            val ks = rootProject.file("release.keystore")
-            if (ks.exists()) {
-                storeFile = ks
-                storePassword = "screenfinder"
-                keyAlias = "sf"
-                keyPassword = "screenfinder"
-            }
-        }
-    }
     buildTypes {
-        debug { applicationIdSuffix = ".preview" }
-        release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("rel")
-        }
+        debug { applicationIdSuffix = ".debug" }
+        release { isMinifyEnabled = false }
     }
     buildFeatures {
         compose = true

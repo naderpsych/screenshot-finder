@@ -74,7 +74,7 @@ object Ocr {
         return res.text.trim() to blocks
     }
 
-    private suspend fun heavy(c: Context, bmp: Bitmap): String {
+    suspend fun heavy(c: Context, bmp: Bitmap): String {
         check(initTess(c)) { "RTL engine unavailable" }
         return tessGate.withPermit {
             val t = checkNotNull(tessPool.poll())

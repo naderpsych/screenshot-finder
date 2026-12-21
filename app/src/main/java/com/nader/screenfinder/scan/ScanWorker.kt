@@ -79,40 +79,28 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val total = dao.countAll()
         val done = AtomicInteger(dao.countScanned())
 
-        // the vision pipeline changed: fingerprints taken from whole screenshots must be redone
         val prefs = c.getSharedPreferences("sf", Context.MODE_PRIVATE)
-        if (prefs.getInt("visionVer", 1) < 2) {
-            try {
-                dao.resetDeep()
-                prefs.edit().putInt("visionVer", 2).apply()
-            } catch (e: Exception) {
+        val rules = dao.rules()
+        while (true) {
+            val urgent = dao.priority()
+            if (urgent != null) {
+                runParallel(listOf(urgent), dao) { fullPass(c, dao, it, rules) }
+                done.set(dao.countScanned())
+                continue
             }
+            val batch = dao.unscanned(12 * lanes)
+            if (batch.isEmpty()) break
+            val completed = runParallel(batch, dao) { quickPass(c, dao, it, rules) }
+            report(c, "טקסט לטיני: ${done.addAndGet(completed)} מתוך $total")
         }
-
-        // shots that still miss vision or hebrew - newest first
         val deep = AtomicInteger(dao.countDeep())
-        val rules0 = dao.rules()
-        while (true) {
-            val batch = dao.needDeep(2 * lanes)
+        while (prefs.getBoolean("extended", false)) {
+            val batch = dao.priority()?.let { listOf(it) } ?: dao.needDeep(2 * lanes)
             if (batch.isEmpty()) break
-            val completed = runParallel(batch, dao) { s -> fullPass(c, dao, s, rules0) }
-            report(c, "משלים הבנה: ${deep.addAndGet(completed)} מתוך $total")
+            val completed = runParallel(batch, dao) { fullPass(c, dao, it, rules) }
+            report(c, "עברית, ערבית ותמונות: ${deep.addAndGet(completed)} מתוך $total")
         }
-
-        // full processing, newest first: hebrew screenshots are worthless without the heavy engine
-        var sinceOrganize = 0
-        while (true) {
-            val batch = dao.unscanned(2 * lanes)
-            if (batch.isEmpty()) break
-            val rules = dao.rules()
-            val completed = runParallel(batch, dao) { s -> fullPass(c, dao, s, rules) }
-            report(c, "נסרקו ${done.addAndGet(completed)} מתוך $total")
-            sinceOrganize += batch.size
-            if (sinceOrganize >= 800) {
-                sinceOrganize = 0
-                organize(dao)
-            }
-        }
+        if (!prefs.getBoolean("extended", false)) return Result.success()
 
         heal(c, dao)
 
@@ -133,12 +121,27 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         autoOrganize(dao)
     }
 
+    private suspend fun quickPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
+        val bmp = checkNotNull(Scanner.load(c, s.id, 1280))
+        val text = try { Ocr.latinBlocks(bmp).first } finally { bmp.recycle() }
+        val (cat, src) = Categorizer.categorize(s.sourceApp, text, emptyList(), rules)
+        dao.saveQuick(s.id, text, Ocr.norm(text), cat, src)
+    }
+
     /** everything a screenshot needs, in one go: latin + hebrew/arabic text, vision, category */
     private suspend fun fullPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
         val bmp = Meter.time(Meter.decode) { Scanner.load(c, s.id, 1200) }
         checkNotNull(bmp) { "Cannot decode screenshot" }
         try {
-            val (detected, blocks) = Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height) }
+            val full = s.ocrVersion == -1 || c.getSharedPreferences("sf", Context.MODE_PRIVATE)
+                .getBoolean("precise", false)
+            val (detected, blocks) = if (full) {
+                Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height) }
+            } else {
+                val latin = s.text.orEmpty()
+                val rtl = if (latin.length < 250) Ocr.heavy(c, bmp) else ""
+                (latin + "\n" + rtl).trim() to emptyList<Ocr.Block>()
+            }
             val text = detected.ifBlank { s.text.orEmpty() }
 
             // what is this screenshot actually about
@@ -182,10 +185,10 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         category = s.userCat ?: cat,
                         source = src,
                         scanned = true,
-                        heavyOcr = true,
+                        heavyOcr = full || s.text.orEmpty().length < 250,
                         emb = emb?.let { Vec.pack(it) } ?: s.emb,
                         clipDone = emb != null,
-                        failed = emb == null, ocrVersion = 1,
+                        failed = emb == null, ocrVersion = if (full) 1 else 0,
                         deepDone = emb != null
                     )
                 )
@@ -211,7 +214,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             }
         }.forEach { it.await() }
         // a short breath between batches keeps the phone usable while scanning
-        delay(if (turbo) 15 else 120)
+        delay(if (turbo) 10 else 45)
         completed.get()
     }
 
@@ -330,6 +333,12 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val perm: String =
             if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
             else Manifest.permission.READ_EXTERNAL_STORAGE
+
+        fun restart(c: Context) {
+            WorkManager.getInstance(c).enqueueUniqueWork(
+                "scan", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<ScanWorker>().build()
+            )
+        }
 
         fun followUp(c: Context) {
             WorkManager.getInstance(c).enqueueUniqueWork(
