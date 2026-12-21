@@ -45,11 +45,3 @@ jobs:
           name: Fast-Unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           compression-level: 0
-  sdk:
-    runs-on: ubuntu-latest
-    steps:
-      - run: cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" apksigner.jar
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AndroidSigner
-          path: apksigner.jar

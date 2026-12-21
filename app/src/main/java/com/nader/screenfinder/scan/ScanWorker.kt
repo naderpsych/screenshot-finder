@@ -62,13 +62,37 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         if (poolDelegate.isInitialized()) pool.close()
     }
 
+    private var sameSize = emptySet<Long>()
+    private val cachedText = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val fingerprints = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val recognized = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun fingerprint(c: Context, id: Long): String? {
+        if (id !in sameSize) return null
+        return fingerprints.getOrPut(id) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            checkNotNull(c.contentResolver.openInputStream(Scanner.uri(id))).use { input ->
+                val bytes = ByteArray(65536)
+                while (true) {
+                    val n = input.read(bytes)
+                    if (n < 0) break
+                    digest.update(bytes, 0, n)
+                }
+            }
+            android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)
+        }
+    }
+
     private suspend fun scan(): Result {
         val c = applicationContext
         if (c.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) return Result.success()
         val dao = Db.get(c).dao()
         note("בודק שינויים...")
         try {
-            Scanner.diff(c, dao)
+            Scanner.diff(c, dao) { rows ->
+                val counts = rows.groupingBy { it.size }.eachCount()
+                sameSize = rows.filter { it.size > 0 && counts.getValue(it.size) > 1 }.map { it.id }.toSet()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -93,6 +117,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val completed = runParallel(batch, dao) { quickPass(c, dao, it, rules) }
             report(c, "טקסט לטיני: ${done.addAndGet(completed)} מתוך $total")
         }
+        for (src in dao.bigSources(5)) dao.refineArticles(src)
+        cachedText.clear()
         val deep = AtomicInteger(dao.countDeep())
         while (prefs.getBoolean("extended", false)) {
             val batch = dao.priority()?.let { listOf(it) } ?: dao.needDeep(2 * lanes)
@@ -102,6 +128,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
         if (!prefs.getBoolean("extended", false)) return Result.success()
 
+        for (src in dao.bigSources(5)) dao.refineArticles(src)
         heal(c, dao)
 
         organize(dao)
@@ -122,14 +149,27 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     }
 
     private suspend fun quickPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
-        val bmp = checkNotNull(Scanner.load(c, s.id, 1280))
-        val text = try { Ocr.latinBlocks(bmp).first } finally { bmp.recycle() }
+        val key = fingerprint(c, s.id)
+        val text = key?.let { cachedText[it] } ?: run {
+            val bmp = checkNotNull(Scanner.load(c, s.id, 1280))
+            val result = try { Ocr.latinBlocks(bmp).first } finally { bmp.recycle() }
+            if (key != null && cachedText.size < 1500) cachedText[key] = result
+            result
+        }
         val (cat, src) = Categorizer.categorize(s.sourceApp, text, emptyList(), rules)
         dao.saveQuick(s.id, text, Ocr.norm(text), cat, src)
     }
 
     /** everything a screenshot needs, in one go: latin + hebrew/arabic text, vision, category */
     private suspend fun fullPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
+        val key = if (s.ocrVersion == -1) null else fingerprint(c, s.id)
+        val previous = key?.let { recognized[it] }?.let { dao.one(it) }
+        if (previous != null && previous.deepDone && previous.sourceApp == s.sourceApp &&
+            previous.userCat == null && (previous.ocrVersion == 1 ||
+                !c.getSharedPreferences("sf", Context.MODE_PRIVATE).getBoolean("precise", false))) {
+            dao.saveScan(previous.copy(id = s.id, name = s.name, date = s.date))
+            return
+        }
         val bmp = Meter.time(Meter.decode) { Scanner.load(c, s.id, 1200) }
         checkNotNull(bmp) { "Cannot decode screenshot" }
         try {
@@ -194,6 +234,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 )
             }
             checkNotNull(emb) { "Visual model unavailable" }
+            if (key != null) recognized[key] = s.id
         } finally {
             bmp.recycle()
         }

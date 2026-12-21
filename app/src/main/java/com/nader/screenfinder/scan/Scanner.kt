@@ -10,7 +10,7 @@ import com.nader.screenfinder.data.Shot
 import com.nader.screenfinder.data.ShotDao
 
 object Scanner {
-    data class Meta(val id: Long, val name: String, val date: Long)
+    data class Meta(val id: Long, val name: String, val date: Long, val size: Long = 0)
 
     fun list(c: Context): List<Meta> {
         val out = ArrayList<Meta>()
@@ -19,7 +19,8 @@ object Scanner {
                 arrayOf(
                     MediaStore.Images.Media._ID,
                     MediaStore.Images.Media.DISPLAY_NAME,
-                    MediaStore.Images.Media.DATE_ADDED
+                    MediaStore.Images.Media.DATE_ADDED,
+                    MediaStore.Images.Media.SIZE
                 ),
                 "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME}=?",
                 arrayOf("Screenshots"),
@@ -29,7 +30,7 @@ object Scanner {
                 val iName = cur.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
                 val iDate = cur.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
                 while (cur.moveToNext()) {
-                    out.add(Meta(cur.getLong(iId), cur.getString(iName) ?: "", cur.getLong(iDate)))
+                    out.add(Meta(cur.getLong(iId), cur.getString(iName) ?: "", cur.getLong(iDate), cur.getLong(3)))
                 }
             } ?: error("Gallery unavailable")
         return out
@@ -62,8 +63,9 @@ object Scanner {
         return app
     }
 
-    suspend fun diff(c: Context, dao: ShotDao) {
+    suspend fun diff(c: Context, dao: ShotDao, onList: (List<Meta>) -> Unit = {}) {
         val cur = list(c)
+        onList(cur)
         val known = dao.allIds().toHashSet()
         val newOnes = cur.filter { it.id !in known }
             .map {

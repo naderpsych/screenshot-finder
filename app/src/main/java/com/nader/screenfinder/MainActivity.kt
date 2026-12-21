@@ -232,7 +232,7 @@ class MainActivity : ComponentActivity() {
         }
         val liveSearch = query.isNotBlank() || cat != null
         LaunchedEffect(query, cat, tick, fast.second, if (liveSearch) fast.first else 0,
-            if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null) {
+            if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null, fast.first == fast.second, deep == fast.second) {
             if (viewer != null) return@LaunchedEffect
             searching = true
             searchError = false
@@ -501,7 +501,7 @@ class MainActivity : ComponentActivity() {
                 title = { Text("Screenote Fast · גרסה ${BuildConfig.VERSION_NAME}") },
                 text = {
                     LazyColumn(Modifier.heightIn(max = 460.dp)) {
-                        item { UpdateButton() }
+
                         item {
                             Text("טקסט לטיני ${fast.first} · מורחבת $deep · כשלו $failed", color = Accent)
                             TextButton(onClick = {
@@ -550,6 +550,7 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     Column {
+                        UpdateButton()
                         Row {
                             if (failed > 0) TextButton(onClick = {
                                 scope.launch {

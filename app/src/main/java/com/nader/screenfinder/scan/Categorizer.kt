@@ -84,7 +84,6 @@ object Categorizer {
 
         val best = score.entries.maxByOrNull { it.value }
         if (best != null && best.value >= 3) {
-            if (best.key == "כתבות" && src != null) return "כתבות · $src" to src
             return best.key to src
         }
         return "לא מסווג" to src
