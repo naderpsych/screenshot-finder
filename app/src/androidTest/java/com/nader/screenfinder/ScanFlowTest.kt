@@ -57,9 +57,16 @@ class ScanFlowTest {
         }
 
         val dao = Db.get(ctx).dao()
-        Scanner.diff(ctx, dao)
-        val shot = (dao.unscanned(2000) + dao.allScanned())
-            .first { it.name == "Screenshot_20240101_120000_Chrome.jpg" }
+        // MediaStore may suffix a duplicate display name or finish indexing after close.
+        val id = android.content.ContentUris.parseId(uri)
+        val shot = kotlinx.coroutines.withTimeout(12000L) {
+            Scanner.diff(ctx, dao)
+            while (dao.one(id) == null) {
+                kotlinx.coroutines.delay(250)
+                Scanner.diff(ctx, dao)
+            }
+            checkNotNull(dao.one(id))
+        }
 
         // OCR + visual fingerprint + categorize
         val loaded = Scanner.load(ctx, shot.id, 1600)!!
@@ -90,3 +97,4 @@ class ScanFlowTest {
         assertFalse(dao.allIds().contains(shot.id))
     }
 }
+
