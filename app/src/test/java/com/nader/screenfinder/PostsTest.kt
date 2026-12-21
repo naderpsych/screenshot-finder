@@ -80,4 +80,30 @@ class PostsTest {
         assertFalse(Posts.reusable("Chrome",text,"B"))
         assertFalse(Posts.reusable("Chrome","Short text",null))
     }
+
+    @Test fun trayBetweenDividersIsNeitherTopicNorSearchText() {
+        val blocks = listOf(Ocr.Block("What's on your mind?",110,140),
+            Ocr.Block("Create",365,380),Ocr.Block("story",380,398),
+            Ocr.Block("alarabiya",383,406),Ocr.Block("FruitShop",385,403),
+            Ocr.Block("פסיכולוגיה קלינית",475,515),Ocr.Block("Like Comment",710,740),
+            Ocr.Block("Sponsored supermarket",830,865))
+        for (cuts in listOf(listOf(175,420,775),emptyList())) {
+            val read = Posts.Read(blocks.joinToString("\n") { it.text },blocks,1000,cuts)
+            val parts = Posts.regions(read)
+            val hit = Posts.classify("Facebook",parts,emptyList())
+            assertEquals("פסיכולוגיה",hit.category)
+            assertNull(hit.source)
+            val body = Posts.searchable(read,parts,"Facebook")
+            assertTrue("קלינית" in body)
+            assertFalse("alarabiya" in body || "FruitShop" in body || "supermarket" in body)
+        }
+    }
+
+    @Test fun samePublisherInRealPostRemainsSearchable() {
+        val blocks = listOf(Ocr.Block("alarabiya",240,280),Ocr.Block("now hiring",620,690))
+        val read = Posts.Read("facebook",blocks,1000,listOf(500))
+        val parts = Posts.regions(read)
+        assertTrue("alarabiya" in Posts.searchable(read,parts,"Facebook"))
+        assertEquals(2,parts.size)
+    }
 }

@@ -127,6 +127,28 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
         repairRecipes(dao, rules)
         if (prefs.getInt("repairVersion",0)<2) prefs.edit().putInt("repairVersion",2).apply()
+        var repairAfter = Long.MIN_VALUE
+        suspend fun repairBatch(): Boolean {
+            val rows = dao.oldTrays(repairAfter)
+            if (rows.isEmpty()) return false
+            repairAfter = rows.last().id
+            for (s in rows) {
+                try {
+                    if (s.deepDone || s.heavyOcr) {
+                        fullPass(c,dao,s,rules)
+                    } else {
+                        val read = readPreview(c,s)
+                        val parts = Posts.regions(read)
+                        val hit = Posts.classify(s.sourceApp,parts,rules)
+                        dao.focusTray(s.id,Ocr.norm(Posts.searchable(read,parts,s.sourceApp)),
+                            hit.source,hit.category,hit.other)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_:Exception) { /* Retain unreadable entries for retry. */ }
+            }
+            return true
+        }
+        var repairing = true
         var sinceOrganize = 0
         while (true) {
             val urgent = dao.priority()
@@ -135,8 +157,12 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 done.set(dao.countScanned())
                 continue
             }
+            if (repairing) repairing = repairBatch()
             val batch = dao.unscanned(12 * lanes)
-            if (batch.isEmpty()) break
+            if (batch.isEmpty()) {
+                if (repairing) continue
+                break
+            }
             val writes = java.util.concurrent.ConcurrentLinkedQueue<suspend () -> Unit>()
             val completed = runParallel(batch, dao) { writes.add(quickPass(c, dao, it, rules)) }
             db.withTransaction { for (write in writes) write() }
@@ -214,9 +240,10 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val read = key?.let { cachedText[it] } ?: readPreview(c,s).also {
             if (key != null && cachedText.size < 500) cachedText[key] = it
         }
-        val hit = Posts.classify(s.sourceApp, Posts.regions(read), rules)
+        val regions = Posts.regions(read)
+        val hit = Posts.classify(s.sourceApp, regions, rules)
         val body = read.text
-        val norm = Ocr.norm(body)
+        val norm = Ocr.norm(Posts.searchable(read,regions,s.sourceApp))
         return { dao.saveQuick(s.id, body, norm, hit.category, hit.source, hit.other) }
     }
 
@@ -247,7 +274,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val layout = Posts.Read(detected, blocks, bmp.height, Posts.cuts(bmp, s.sourceApp, detected))
             val regions = if (!cached.isNullOrEmpty())
                 listOf(Posts.Region(0,bmp.height,cached)) else Posts.regions(layout)
-            val localize = regions.size > 1 || layout.cuts.isNotEmpty()
+            val localize = regions.size > 1 || layout.cuts.isNotEmpty() || regions.any { it.start>0 || it.end<bmp.height }
             val needsRtl = full || detected.length < 250 ||
                 (localize && regions.firstOrNull()?.text.orEmpty().length < 100)
             val parts = regions.map { region ->
@@ -283,12 +310,14 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             } ?: bmp
             val emb = Meter.time(Meter.clip) { Clip.embed(c, view) }
-            val mlLabels = if (text.length < 80) Ocr.labels(view) else emptyList()
+            val focused = Posts.focused(layout,parts,s.sourceApp)
+            val searchText = if (focused) Posts.searchable(layout,parts,s.sourceApp) else text
+            val mlLabels = if (text.length < 80 && (!focused || primary!=null)) Ocr.labels(view) else emptyList()
             if (view !== bmp) view.recycle()
 
             val visual = emb?.let { Clip.tagsFrom(it) }
             var labels = (mlLabels.joinToString(" ") + " " + (visual?.words ?: "")).trim()
-            if (text.length < 80 && emb != null) {
+            if (!focused && text.length < 80 && emb != null) {
                 labels = (labels + " " + borrowContext(dao, s, emb)).trim()
             }
             val hit = Posts.classify(s.sourceApp, parts, rules)
@@ -313,9 +342,9 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 dao.saveScan(
                     s.copy(
                         text = text,
-                        norm = Ocr.norm(text),
+                        norm = Ocr.norm(searchText),
                         labels = labels,
-                        category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 2,
+                        category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 3,
                         source = src,
                         scanned = true,
                         heavyOcr = needsRtl,
@@ -359,7 +388,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val packed = Vec.pack(emb)
             dao.neighbors(s.id, s.date - 120, s.date + 120)
                 .filter { n -> n.emb != null && Vec.cos(packed, n.emb!!) > 0.72f }
-                .joinToString(" ") { (it.text ?: "").take(120) }
+                .joinToString(" ") { (it.norm ?: "").take(120) }
         } catch (e: Exception) {
             ""
         }
@@ -373,7 +402,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (batch.isEmpty()) break
             for (s in batch) {
                 try {
-                    val cat = Brain.classify(c, s.text ?: "")?.takeUnless { it == "מתכונים" }
+                    val cat = Brain.classify(c, s.norm ?: "")?.takeUnless { it == "מתכונים" }
                     dao.finishBrain(s.id, cat, ((s.labels ?: "") + " 🧠").trim())
                 } catch (e: CancellationException) {
                     throw e
@@ -397,7 +426,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     if (s.userCat != null) continue
                     if (kws.none { Categorizer.wordMatch(s.norm ?: "", it) }) {
                         val (c2, src2) = Categorizer.categorize(
-                            s.sourceApp, s.text ?: "", (s.labels ?: "").split(" "), rules
+                            s.sourceApp, s.norm ?: "", (s.labels ?: "").split(" "), rules
                         )
                         dao.setAutoCat(s.id, c2)
                     }
@@ -406,7 +435,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             for (s in dao.allInCategory("קבלות וקניות")) {
                 if (s.userCat != null) continue
                 val (c2, src2) = Categorizer.categorize(
-                    s.sourceApp, s.text ?: "", (s.labels ?: "").split(" "), dao.rules()
+                    s.sourceApp, s.norm ?: "", (s.labels ?: "").split(" "), dao.rules()
                 )
                 if (c2 != s.category) dao.setAutoCat(s.id, c2)
             }

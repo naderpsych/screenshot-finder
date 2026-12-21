@@ -9,6 +9,9 @@ object Posts {
     data class Region(val start: Int, val end: Int, val text: String)
     data class Match(val category: String, val source: String?, val other: String?)
     private val story = Regex("create\\s+story|your story|recipe\\s+in\\s+caption|yummy food recipes|comment.{0,20}for the recipe|יצירת סטורי", RegexOption.IGNORE_CASE)
+    private val tray = Regex("""(?i)create\s+(?:a\s+)?story|your\s+story|יצירת סטורי|הסטורי שלך|إنشاء قصة|قصتك|(?:reels|ريلز|רילס)\s+(?:and short videos|see all|הצג הכל)""")
+    private val composer = Regex("""(?i)what.?s on your mind|על מה את. חושב|بم تفكر""")
+    private val sponsor = Regex("""(?i)\bsponsored\b|ממומן|إعلان ممول""")
     private val header = Regex("(?i)(?:\\d+\\s*(?:h|m|d|hr|שעות|דקות)\\b|·\\s*follow\\b|עקוב|פורסם לפני)")
     private val footer = Regex("(?i)like\\s+comment|comments?\\s+\\d+|share\\b|שיתוף|תגובות")
     private val recommendation = Regex("(?i)discover more groups|members\\s*[·•-]?\\s*\\d+\\+? posts|suggested for you")
@@ -69,11 +72,39 @@ object Posts {
                 cuts.add(y-h/40)
             }
         }
+        // Cards side by side between two dividers are not independent posts.
+        // Locate the bottom of the tray, including when OCR split its caption.
+        val upper = blocks.filter { it.top < h*0.53 }
+        val trayMark = upper.firstOrNull { tray.containsMatchIn(it.text) }
+            ?: upper.zipWithNext().firstOrNull { (x,y) ->
+                y.top - x.bottom < h/18 && tray.containsMatchIn(x.text+" "+y.text)
+            }?.second
+        val prompt = upper.firstOrNull { it.top < h/4 && composer.containsMatchIn(it.text) }
+        val trayEnd = when {
+            trayMark != null -> cuts.filter { it >= trayMark.bottom-h/100 && it < h*0.63 &&
+                it-trayMark.bottom < h*0.22 }.minOrNull()
+                ?: (trayMark.bottom + h/45).coerceAtMost(h*59/100)
+            prompt != null -> cuts.filter { it > prompt.bottom && it < h*0.6 }.sorted()
+                .zipWithNext().firstOrNull { (x,y) -> x-prompt.bottom < h*0.1 && y-x in h/7..h/3 }?.second
+            else -> null
+        }
+        if (trayEnd!=null) {
+            cuts.add(trayEnd)
+            blocks.firstOrNull { it.top>h*0.72 && sponsor.containsMatchIn(it.text) }?.let { ad ->
+                if (cuts.none { it in (h*0.62).toInt()..ad.top }) {
+                    val last = blocks.lastOrNull { it.bottom < ad.top && footer.containsMatchIn(it.text) }
+                    cuts.add(last?.bottom ?: (ad.top-h/20))
+                }
+            }
+        }
         val bounds = (listOf(0,h) + cuts).distinct().sorted()
         val items = bounds.zipWithNext().mapNotNull { (a,b) ->
+            if (trayEnd!=null && b<=trayEnd) return@mapNotNull null
             val subset = blocks.filter { (it.top+it.bottom)/2 in a until b }
             val content = subset.joinToString("\n") { it.text }
             val center = h/2 in a until b
+            if (!center && b==h && sponsor.containsMatchIn(content) && !footer.containsMatchIn(content))
+                return@mapNotNull null
             val big = b-a >= h*0.42
             val complete = (a>0 && b<h && b-a >= h*0.105) ||
                 (header.containsMatchIn(content) && footer.containsMatchIn(content))
@@ -93,6 +124,13 @@ object Posts {
         return items.sortedByDescending { (it.end-it.start) +
             (if (h/2 in it.start until it.end) h/3 else 0) }.take(2)
     }
+
+    fun focused(read: Read, parts: List<Region>, app: String?): Boolean =
+        read.cuts.isNotEmpty() || feed.containsMatchIn(app.orEmpty()+"\n"+read.text) ||
+            parts.any { it.start>0 || it.end<read.height } || tray.containsMatchIn(read.text)
+
+    fun searchable(read: Read, parts: List<Region>, app: String?): String =
+        if (focused(read,parts,app)) parts.joinToString("\n") { it.text }.trim() else read.text
 
     fun classify(app: String?, regions: List<Region>, rules: List<UserRule>): Match {
         val all = regions.map { Categorizer.categorize(app,it.text,emptyList(),rules) }

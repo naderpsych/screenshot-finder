@@ -112,6 +112,20 @@ interface ShotDao {
     @Query("SELECT * FROM shots WHERE scanned=1 AND layoutVersion<2 AND (category='מתכונים' OR secondary='מתכונים') AND userCat IS NULL AND id>:after ORDER BY id LIMIT 24")
     suspend fun oldRecipes(after: Long): List<Shot>
 
+    @Query("""SELECT * FROM shots WHERE scanned=1 AND layoutVersion<3 AND id>:after AND
+        (text LIKE '%create%story%' OR text LIKE '%your story%' OR text LIKE '%יצירת סטורי%'
+         OR text LIKE '%إنشاء قصة%' OR text LIKE '%reels%see all%' OR text LIKE '%what%s on your mind%'
+         OR ((sourceApp LIKE '%facebook%' OR text LIKE '%facebook%') AND
+            (text LIKE '%story%' OR text LIKE '%reels%' OR text LIKE '%sponsored%')))
+        ORDER BY id LIMIT 12""")
+    suspend fun oldTrays(after:Long):List<Shot>
+
+    @Query("""UPDATE shots SET layoutVersion=3, norm=:norm, source=:publisher,
+        category=COALESCE(userCat,:topic), secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END,
+        labels=NULL, emb=NULL, deepDone=0, clipDone=0
+        WHERE id=:id AND layoutVersion<3""")
+    suspend fun focusTray(id:Long,norm:String,publisher:String?,topic:String,other:String?)
+
     @Query("UPDATE shots SET category=:category, secondary=:other, source=:source, layoutVersion=2 WHERE id=:id AND (category='מתכונים' OR secondary='מתכונים') AND userCat IS NULL AND layoutVersion<2")
     suspend fun fixRecipe(id: Long, category: String, other: String?, source: String?)
 
@@ -122,7 +136,7 @@ interface ShotDao {
     @Query("SELECT COUNT(*) FROM shots WHERE failed=1 AND scanned=0")
     suspend fun fastFailures(): Int
 
-    @Query("UPDATE shots SET scanned=1, layoutVersion=2, secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
+    @Query("UPDATE shots SET scanned=1, layoutVersion=3, secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
     suspend fun saveQuick(id: Long, text: String, norm: String, category: String, source: String?, other: String? = null)
 
 

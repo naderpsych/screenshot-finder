@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20005","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20005, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20005", "20004")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20006","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20006, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20006", "20005")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -61,6 +61,15 @@ class ReliabilityTest {
             dao.fixRecipe(6,"לא מסווג",null,null)
             assertTrue(dao.oldRecipes(0).isEmpty())
             assertEquals("Facebook",dao.browse("לא מסווג").single().sourceApp)
+            dao.update(rows[6].copy(scanned=true,layoutVersion=2,text="Create story ExampleNews",norm="create story examplenews",sourceApp="Facebook",source="ExampleNews"))
+            assertEquals(7L,dao.oldTrays(0).single().id)
+            assertEquals(7L,dao.search("examplenews*").single().id)
+            dao.setUserCat(7,"manual")
+            dao.focusTray(7,"central",null,"new",null)
+            assertTrue(dao.search("examplenews*").isEmpty())
+            assertEquals("manual",dao.one(7)?.category)
+            assertEquals(7L,dao.search("central*").single().id)
+            assertTrue(dao.oldTrays(0).isEmpty())
             dao.markFailed(1050)
             assertEquals(1049L, dao.unscanned(1).single().id)
             dao.retryFailed()
