@@ -1,0 +1,22 @@
+name: Check Screenote 2.0.4 download and update feed
+on:
+  push:
+    branches: [publish-fast-20004]
+    paths: [.github/workflows/verify-fast.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify public APK and check update feed as Screenote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL -A Screenote-Fast --retry 3 'https://github.com/naderpsych/screenshot-finder/releases/download/fast-20004/Screenote-Fast.apk' -o download.apk
+          echo '2ea8bbb78b3b26897f65195010667aa0ab9f24bcbadd10a07edc351ebafd93b8  download.apk' | sha256sum -c -
+          if ! curl -fsSL -A Screenote-Fast -D headers 'https://api.github.com/repos/naderpsych/screenshot-finder/releases?per_page=50' -o feed; then
+            grep -i 'x-ratelimit-' headers
+            gh api 'repos/naderpsych/screenshot-finder/releases?per_page=50' > feed
+          fi
+          jq -e '.[] | select(.tag_name=="fast-20004" and .draft==false) | .assets[] | select(.name=="Screenote-Fast.apk" and .digest=="sha256:2ea8bbb78b3b26897f65195010667aa0ab9f24bcbadd10a07edc351ebafd93b8") | .size' feed
