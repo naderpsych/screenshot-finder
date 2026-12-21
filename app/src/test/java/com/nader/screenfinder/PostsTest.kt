@@ -71,4 +71,13 @@ class PostsTest {
         assertFalse(Recipe.matches("The chocolate recipe has not changed"))
         assertFalse(Recipe.matches("Comment YUM for the recipe pizza breakfast this recipe"))
     }
+
+    @Test fun reuseOnlyWhenPositionsAreDispensable() {
+        val text = "An article with enough text. ".repeat(15)
+        assertTrue(Posts.reusable("Chrome",text,null))
+        assertTrue(Posts.reusable("Chrome","",null))
+        assertFalse(Posts.reusable("Facebook",text,null))
+        assertFalse(Posts.reusable("Chrome",text,"B"))
+        assertFalse(Posts.reusable("Chrome","Short text",null))
+    }
 }

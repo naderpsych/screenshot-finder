@@ -216,8 +216,11 @@ class MainActivity : ComponentActivity() {
             var start = android.os.SystemClock.elapsedRealtime()
             var baseline = -1
             var wasDeep = false
+            var lastRepair = prefs.getInt("repairVersion",0)
             while (true) {
                 val metrics = dao.stats()
+                val repair = prefs.getInt("repairVersion",0)
+                if (lastRepair != repair) { lastRepair = repair; tick++ }
                 fast = metrics.done to metrics.total
                 deep = metrics.deep
                 organized = metrics.topics

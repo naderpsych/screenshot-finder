@@ -14,6 +14,12 @@ object Posts {
     private val recommendation = Regex("(?i)discover more groups|members\\s*[·•-]?\\s*\\d+\\+? posts|suggested for you")
     private val feed = Regex("(?i)facebook|instagram|פייסבוק|create story|suggested for you")
 
+    // A feed needs its original block positions to separate adjacent posts.
+    fun reusable(app: String?, text: String, secondary: String?): Boolean =
+        secondary == null && (text.isEmpty() || (text.length >= 250 &&
+            !feed.containsMatchIn(app.orEmpty() + "\n" + text) &&
+            !story.containsMatchIn(text) && !header.containsMatchIn(text) && !footer.containsMatchIn(text)))
+
     // Sample thin neutral dividers across the feed, never modifying the source.
     fun cuts(bmp: Bitmap, app: String?, text: String): List<Int> {
         if (!feed.containsMatchIn(app.orEmpty() + "\n" + text) && !story.containsMatchIn(text)) return emptyList()

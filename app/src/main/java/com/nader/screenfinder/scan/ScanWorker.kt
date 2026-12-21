@@ -126,6 +126,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             prefs.edit().putInt("topicRevision",2).apply()
         }
         repairRecipes(dao, rules)
+        if (prefs.getInt("repairVersion",0)<2) prefs.edit().putInt("repairVersion",2).apply()
         var sinceOrganize = 0
         while (true) {
             val urgent = dao.priority()
@@ -234,16 +235,24 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         try {
             val full = s.ocrVersion == -1 || c.getSharedPreferences("sf", Context.MODE_PRIVATE)
                 .getBoolean("precise", false)
-            val (detected, blocks) = if (full) {
+            val cached = s.text?.takeIf {
+                !full && s.scanned && !s.heavyOcr && s.layoutVersion>=1 &&
+                    Posts.reusable(s.sourceApp,it,s.secondary)
+            }
+            val (detected, blocks) = if (cached != null) {
+                cached to emptyList<Ocr.Block>()
+            } else if (full) {
                 Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height) }
             } else Ocr.latinBlocks(bmp)
             val layout = Posts.Read(detected, blocks, bmp.height, Posts.cuts(bmp, s.sourceApp, detected))
-            val regions = Posts.regions(layout)
+            val regions = if (!cached.isNullOrEmpty())
+                listOf(Posts.Region(0,bmp.height,cached)) else Posts.regions(layout)
             val localize = regions.size > 1 || layout.cuts.isNotEmpty()
-            val needsRtl = full || detected.length < 250
+            val needsRtl = full || detected.length < 250 ||
+                (localize && regions.firstOrNull()?.text.orEmpty().length < 100)
             val parts = regions.map { region ->
                 val rtl = when {
-                    !needsRtl -> ""
+                    !needsRtl || (!full && region.text.length >= 250) -> ""
                     full && !localize -> detected.lines().filter { line ->
                         line.any { it in '\u0590'..'\u06ff' }
                     }.joinToString("\n")
@@ -297,7 +306,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     if (fallback != null && fallback != "מתכונים" && fallback != "לא מסווג") cats.add(fallback)
                 }
             }
-            val cat = cats.firstOrNull() ?: "לא מסווג"
+            val cat = if (!cached.isNullOrEmpty() && s.category != null && s.category != "לא מסווג")
+                s.category else cats.firstOrNull() ?: "לא מסווג"
             val src = hit.source
             Meter.time(Meter.db) {
                 dao.saveScan(
@@ -308,7 +318,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 2,
                         source = src,
                         scanned = true,
-                        heavyOcr = full || s.text.orEmpty().length < 250,
+                        heavyOcr = needsRtl,
                         emb = emb?.let { Vec.pack(it) } ?: s.emb,
                         clipDone = emb != null,
                         failed = emb == null, ocrVersion = if (full) 1 else 0,
