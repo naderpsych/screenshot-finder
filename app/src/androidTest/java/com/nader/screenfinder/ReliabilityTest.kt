@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20003","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20003, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20003", "20002")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20004","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20004, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20004", "20003")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {

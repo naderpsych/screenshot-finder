@@ -1,6 +1,12 @@
 package com.nader.screenfinder
 
 import android.Manifest
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -174,7 +180,7 @@ class MainActivity : ComponentActivity() {
         var quickFailed by remember { mutableStateOf(0) }
         var rate by remember { mutableStateOf("") }
         var showRule by remember { mutableStateOf(false) }
-        var showAbout by remember { mutableStateOf(false) }
+        var showSettings by remember { mutableStateOf(false) }
         var assign by remember { mutableStateOf<CardShot?>(null) }
         var inspect by remember { mutableStateOf<Long?>(null) }
         var viewer by remember { mutableStateOf<Int?>(null) }
@@ -275,11 +281,16 @@ class MainActivity : ComponentActivity() {
 
         Box(Modifier.fillMaxSize().background(Bg)) {
             Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
-                Text(
-                    "Screenote Fast",
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 8.dp)
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Screenote Fast", modifier = Modifier.weight(1f),
+                        fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White
+                    )
+                    IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Filled.Settings, contentDescription = "הגדרות",
+                            modifier = Modifier.size(24.dp), tint = Color.White)
+                    }
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -297,8 +308,7 @@ class MainActivity : ComponentActivity() {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clickable { showAbout = true },
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -315,10 +325,9 @@ class MainActivity : ComponentActivity() {
                             else if (second) "הסריקה הסתיימה · $total" else "סריקה לטינית הושלמה · $total",
                             fontSize = 12.sp, color = Color.White
                         )
-                        Text(
-                            if (scanning && rate.isNotBlank()) "$rate · ⓘ" else "v${BuildConfig.VERSION_NAME} · ⓘ פרטים",
-                            fontSize = 10.sp, color = Color(0xFF8A94A6)
-                        )
+                        if (scanning && rate.isNotBlank()) {
+                            Text(rate, fontSize = 11.sp, color = Color(0xFFADB9C9))
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -496,21 +505,20 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        if (showAbout) {
+        if (showSettings) {
+            var aboutExpanded by remember { mutableStateOf(false) }
             AlertDialog(
-                onDismissRequest = { showAbout = false },
-                title = { Text("Screenote Fast · גרסה ${BuildConfig.VERSION_NAME}") },
+                onDismissRequest = { showSettings = false },
+                title = { Text("הגדרות") },
                 text = {
-                    LazyColumn(Modifier.heightIn(max = 460.dp)) {
-
-                        item {
-                            Text("טקסט לטיני ${fast.first} · מורחבת $deep · כשלו $failed", color = Accent)
-                            TextButton(onClick = {
-                                precise = !precise
-                                prefs.edit().putBoolean("precise", precise).apply()
-                            }) { Text(if (precise) "דיוק מלא פעיל · עבור לסלקטיבי" else "זיהוי סלקטיבי · עבור לדיוק מלא") }
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Text("Screenote Fast · גרסה ${BuildConfig.VERSION_NAME}", color = Color.White,
+                            fontWeight = FontWeight.SemiBold)
+                        UpdateButton()
+                        TextButton(onClick = { aboutExpanded = !aboutExpanded }) {
+                            Text(if (aboutExpanded) "הסתר מידע" else "אודות האפליקציה")
                         }
-                        item {
+                        if (aboutExpanded) {
                             Text(
                                 "מוצא סקרינשוטים לפי מה שכתוב בהם ולפי מה שרואים בהם. " +
                                     "הכל קורה בטלפון - שום תמונה לא נשלחת לשום מקום, וגם לא נמחקת או משתנה: " +
@@ -519,9 +527,9 @@ class MainActivity : ComponentActivity() {
                                     "הסריקה הראשונית קוראת טקסט לטיני בתצוגה מוקטנת. " +
                                     "הפעל הרחבה כדי לקרוא עברית וערבית כשיש פחות מ־250 תווים לטיניים ולזהות תמונות. " +
                                     "בדיוק מלא כל צילום נקרא במקטעים בכל השפות. זה איטי יותר. " +
-                                    "לצילום בודד בחר טקסט ואז סרוק מחדש.\\n\\n" +
+                                    "לצילום בודד בחר טקסט ואז סרוק מחדש.\n\n" +
 
-                                    "שלב 3 · ארגון עצמי (אוטומטי)\n" +
+                                    "ארגון עצמי (אוטומטי)\n" +
                                     "האפליקציה מזהה משפחות של סקרינשוטים דומים ויוצרת להן קטגוריה בשם " +
                                     "המילה שמשותפת לכולן. משפחה נחשבת כזו מ-25 תמונות ומעלה.\n\n" +
 
@@ -547,18 +555,42 @@ class MainActivity : ComponentActivity() {
                                 fontSize = 13.sp, color = Color.White
                             )
                         }
-                    }
-                },
-                confirmButton = {
-                    Column {
-                        UpdateButton()
+                        HorizontalDivider()
+                        Text("סריקה", color = Accent, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                            Text("טקסט לטיני ${fast.first} · מורחבת $deep · כשלו $failed", color = Accent)
+                            TextButton(onClick = {
+                                precise = !precise
+                                prefs.edit().putBoolean("precise", precise).apply()
+                            }) { Text(if (precise) "דיוק מלא פעיל · עבור לסלקטיבי" else "זיהוי סלקטיבי · עבור לדיוק מלא") }
+                        Row {
+                            TextButton(onClick = {
+                                val on = !prefs.getBoolean("turbo", false)
+                                prefs.edit().putBoolean("turbo", on).apply()
+                                ScanWorker.restart(this@MainActivity)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    if (on) "מצב מהיר - הטלפון עלול להיות איטי בזמן סריקה"
+                                    else "מצב חסכוני - סריקה איטית יותר, הטלפון נשאר זמין",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                showSettings = false
+                            }) {
+                                Text(if (prefs.getBoolean("turbo", false)) "עבור למצב חסכוני" else "עבור למצב מהיר")
+                            }
+                            TextButton(onClick = {
+                                ScanWorker.enqueue(this@MainActivity)
+                                Toast.makeText(this@MainActivity, "הסריקה הופעלה", Toast.LENGTH_SHORT).show()
+                                showSettings = false
+                            }) { Text("הפעל סריקה") }
+                        }
                         Row {
                             if (failed > 0) TextButton(onClick = {
                                 scope.launch {
                                     dao.retryFailed()
                                     ScanWorker.followUp(this@MainActivity)
                                 }
-                                showAbout = false
+                                showSettings = false
                             }) { Text("נסה שוב ($failed)") }
                             TextButton(onClick = {
                                 scope.launch {
@@ -568,13 +600,17 @@ class MainActivity : ComponentActivity() {
                                     dao.upgradeOcr()
                                     ScanWorker.followUp(this@MainActivity)
                                 }
-                                showAbout = false
+                                showSettings = false
                             }) { Text("סריקה מלאה לכל הישנים") }
                         }
+                        HorizontalDivider()
+                        Text("גיבוי וכלים", color = Accent, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 8.dp))
                         Row {
                             TextButton(onClick = { exporter.launch("screenote-backup.db") }) { Text("גבה") }
                             TextButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("שחזר") }
-                            when {
+                        }
+                        when {
                                 brainProgress != null -> TextButton(onClick = { Brain.cancel() }) {
                                     Text("בטל הורדה $brainProgress%")
                                 }
@@ -598,31 +634,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }) { Text("הורד מוח 520MB") }
                             }
-                        }
-                        Row {
-                            TextButton(onClick = {
-                                val on = !prefs.getBoolean("turbo", false)
-                                prefs.edit().putBoolean("turbo", on).apply()
-                                ScanWorker.restart(this@MainActivity)
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    if (on) "מצב מהיר - הטלפון עלול להיות איטי בזמן סריקה"
-                                    else "מצב חסכוני - סריקה איטית יותר, הטלפון נשאר זמין",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                showAbout = false
-                            }) {
-                                Text(if (prefs.getBoolean("turbo", false)) "עבור למצב חסכוני" else "עבור למצב מהיר")
-                            }
-                            TextButton(onClick = {
-                                ScanWorker.enqueue(this@MainActivity)
-                                Toast.makeText(this@MainActivity, "הסריקה הופעלה", Toast.LENGTH_SHORT).show()
-                                showAbout = false
-                            }) { Text("הפעל סריקה") }
-                        }
                     }
                 },
-                dismissButton = { TextButton(onClick = { showAbout = false }) { Text("סגור") } }
+                confirmButton = { TextButton(onClick = { showSettings = false }) { Text("סגור") } }
             )
         }
 
@@ -684,7 +698,7 @@ class MainActivity : ComponentActivity() {
         var release by remember { mutableStateOf<Updates.Release?>(null) }
         var file by remember { mutableStateOf<java.io.File?>(null) }
         Column {
-            TextButton(enabled = !busy, onClick = {
+            Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
                 scope.launch {
                     busy = true
                     try {
