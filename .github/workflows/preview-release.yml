@@ -1,0 +1,25 @@
+name: Publish Screenote Preview
+on:
+  push:
+    branches: [publish-preview-f4ad415]
+    paths: [.github/workflows/preview-release.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify tested build and attach APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/naderpsych/screenshot-finder/actions/artifacts/17393851607/zip > preview.zip
+          echo 'e7056f59561cbb4e39552d3fee6b2c15bed727dcc81d366bedc6a87009556e11  preview.zip' | sha256sum -c -
+          unzip preview.zip Screenote-Preview.apk
+          gh release create preview-f4ad415 Screenote-Preview.apk --repo naderpsych/screenshot-finder --target f4ad4156a970fc64472efec19d249d967bba4ab5 --prerelease --latest=false --title "Screenote Preview" --notes "Separate Android preview installation. Existing Screenote data stays in the original app."
+      - name: Check public download without authentication
+        run: |
+          curl -fsSL --retry 4 --retry-all-errors https://github.com/naderpsych/screenshot-finder/releases/download/preview-f4ad415/Screenote-Preview.apk -o public.apk
+          cmp Screenote-Preview.apk public.apk
