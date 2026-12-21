@@ -45,4 +45,30 @@ class PostsTest {
         assertEquals("",parts.first().text)
         assertEquals("now hiring",parts.last().text)
     }
+
+    @Test fun sourcesSurviveMissingTopic() {
+        assertEquals("פייסבוק",Origins.group(Scanner.sourceApp("Screenshot_20251031_125959_Facebook.jpg")))
+        assertEquals("אתרי אינטרנט",Origins.group(Scanner.sourceApp("Screenshot_20251031_125959_Chrome.png")))
+        val cards = listOf(com.nader.screenfinder.data.CardShot(1,"לא מסווג","כאן חדשות",sourceApp="Facebook"),
+            com.nader.screenfinder.data.CardShot(2,null,null,sourceApp="Chrome"))
+        val groups = Origins.buckets(cards)
+        assertEquals(setOf(1L),groups["פייסבוק"])
+        assertEquals(groups["פייסבוק"],groups["כאן חדשות"])
+        assertEquals(setOf(2L),groups["אתרי אינטרנט"])
+        val news = classify(emptyList(), Ocr.Block("https://www.kan.org.il/content/kan-news",260,290))
+        assertEquals("כתבות", news.category)
+        assertEquals("כאן חדשות",news.source)
+        assertEquals("גיימינג",classify(emptyList(), Ocr.Block("Grand Theft Auto 2 Prince of Persia",360,520)).category)
+    }
+    @Test fun largeStoryAndClippedNews() {
+        val hit = classify(listOf(375,805),Ocr.Block("facebook",70,95),
+            Ocr.Block("pizza recipe",280,350),Ocr.Block("פסיכולוגים ופסיכולוגיות",440,640),
+            Ocr.Block("mako",845,885))
+        assertEquals("פסיכולוגיה",hit.category)
+        assertNull(hit.other)
+        assertNull(hit.source)
+        assertFalse(Recipe.matches("Find new recipes Chocolate Lava Cake Find a recipe"))
+        assertFalse(Recipe.matches("The chocolate recipe has not changed"))
+        assertFalse(Recipe.matches("Comment YUM for the recipe pizza breakfast this recipe"))
+    }
 }

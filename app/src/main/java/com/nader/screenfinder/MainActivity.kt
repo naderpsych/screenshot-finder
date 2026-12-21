@@ -74,6 +74,7 @@ import com.nader.screenfinder.data.Backup
 import com.nader.screenfinder.data.CatCount
 import com.nader.screenfinder.data.Db
 import com.nader.screenfinder.data.CardShot
+import com.nader.screenfinder.scan.Origins
 import com.nader.screenfinder.data.UserRule
 import com.nader.screenfinder.scan.Brain
 import com.nader.screenfinder.scan.Categorizer
@@ -163,6 +164,9 @@ class MainActivity : ComponentActivity() {
         val dao = remember { Db.get(this).dao() }
         val scope = rememberCoroutineScope()
         var query by remember { mutableStateOf("") }
+        var bySource by remember { mutableStateOf(true) }
+        var origin by remember { mutableStateOf<String?>(null) }
+        var groups by remember { mutableStateOf<Map<String,Set<Long>>>(emptyMap()) }
         var cat by remember { mutableStateOf<String?>(null) }
         var shots by remember { mutableStateOf(listOf<CardShot>()) }
         var cats by remember { mutableStateOf(listOf<CatCount>()) }
@@ -213,11 +217,12 @@ class MainActivity : ComponentActivity() {
             var baseline = -1
             var wasDeep = false
             while (true) {
-                fast = dao.countScanned() to dao.countAll()
-                deep = dao.countDeep()
-                organized = dao.countOrganized()
-                failed = dao.failedCount()
-                quickFailed = dao.fastFailures()
+                val metrics = dao.stats()
+                fast = metrics.done to metrics.total
+                deep = metrics.deep
+                organized = metrics.topics
+                failed = metrics.failed
+                quickFailed = metrics.pendingFailures
                 val now = android.os.SystemClock.elapsedRealtime()
                 val second = fast.first + quickFailed >= fast.second && extended
                 val n = if (second) deep else fast.first
@@ -237,15 +242,22 @@ class MainActivity : ComponentActivity() {
                 delay(3000)
             }
         }
+        LaunchedEffect(fast.second, tick, fast.first == fast.second, deep == fast.second, bySource) {
+            do {
+                groups = withContext(Dispatchers.Default) { Origins.buckets(dao.browse(null)) }
+                delay(30000)
+            } while (bySource)
+        }
+        val allowed = origin?.let { groups[it].orEmpty() }
         val liveSearch = query.isNotBlank() || cat != null
-        LaunchedEffect(query, cat, tick, fast.second, if (liveSearch) fast.first else 0,
+        LaunchedEffect(query, cat, allowed, tick, organized == 0, fast.second, if (liveSearch) fast.first else 0,
             if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null, fast.first == fast.second, deep == fast.second) {
             if (viewer != null) return@LaunchedEffect
             searching = true
             searchError = false
             try {
                 if (query.isBlank()) {
-                    shots = dao.browse(cat)
+                    shots = dao.browse(cat).let { rows -> if (allowed==null) rows else rows.filter { it.id in allowed } }
                     visualIds = emptySet()
                     return@LaunchedEffect
                 }
@@ -258,7 +270,7 @@ class MainActivity : ComponentActivity() {
                 val ids = if (qv == null) emptyList() else withContext(Dispatchers.Default) {
                     val packed = Vec.pack(qv)
                     val seen = textHits.mapTo(HashSet()) { it.id }
-                    val selected = cat?.let { dao.browse(it).mapTo(HashSet()) { card -> card.id } }
+                    val selected = allowed ?: cat?.let { dao.browse(it).mapTo(HashSet()) { card -> card.id } }
                     val scores = dao.allEmb().mapNotNull { e ->
                         if (e.id in seen || (selected != null && e.id !in selected)) null
                         else e.emb?.let { e.id to Vec.cos(packed, it) }?.takeIf { it.second >= 0.26f }
@@ -268,7 +280,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val cards = ids.chunked(400).flatMap { dao.visualCards(it, cat) }.associateBy { it.id }
                 visualIds = cards.keys
-                shots = textHits + ids.mapNotNull { cards[it] }
+                shots = textHits.filter { allowed==null || it.id in allowed } + ids.mapNotNull { cards[it] }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -295,7 +307,7 @@ class MainActivity : ComponentActivity() {
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text(cat?.let { "חיפוש בתוך $it" } ?: "חיפוש בכל הסקרינשוטים...") },
+                    placeholder = { Text((origin ?: cat)?.let { "חיפוש בתוך $it" } ?: "חיפוש בכל הסקרינשוטים...") },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -315,7 +327,7 @@ class MainActivity : ComponentActivity() {
                     Ring(pct, if (second) "מורחבת" else "לטינית", active = scanning || pct >= 1f)
                     Ring(
                         if (total > 0) organized.toFloat() / total else 0f,
-                        "מסווגות", active = organized > 0
+                        "נושאים", active = organized > 0
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -344,11 +356,24 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.padding(vertical = 6.dp)
                 ) {
                     item {
+                        AssistChip(onClick = {
+                            bySource = !bySource
+                            origin = null
+                            cat = null
+                        }, label = { Text(if (bySource) "לפי נושא" else "לפי מקור") })
+                    }
+                    item {
                         FilterChip(
-                            selected = cat == null && query.isBlank(),
-                            onClick = { cat = null; query = "" },
+                            selected = origin == null && cat == null && query.isBlank(),
+                            onClick = { origin = null; cat = null; query = "" },
                             label = { Text("הכל") })
                     }
+                    if (bySource) {
+                        rowItems(groups.keys.toList()) { name ->
+                            FilterChip(selected = origin == name, onClick = { origin = name; query = "" },
+                                label = { Text("$name (${groups[name]?.size ?: 0})") })
+                        }
+                    } else {
                     rowItems(cats.filter { it.category != null }) { cc ->
                         FilterChip(
                             selected = cat == cc.category,
@@ -364,6 +389,7 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         AssistChip(onClick = { showRule = true }, label = { Text("+ קטגוריה") })
+                    }
                     }
                 }
                 if (query.isNotBlank()) {
@@ -409,7 +435,7 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    listOfNotNull(s.category, s.secondary, s.source, if (s.id in visualIds) "דמיון חזותי" else null).joinToString(" · ").ifBlank { "לא מסווג" },
+                                    listOfNotNull(s.sourceApp?.let { Origins.group(it) }, s.category?.takeUnless { it == "לא מסווג" }, s.secondary, s.source, if (s.id in visualIds) "דמיון חזותי" else null).distinct().joinToString(" · ").ifBlank { "לא מסווג" },
                                     color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { inspect = s.id }) { Text("טקסט") }

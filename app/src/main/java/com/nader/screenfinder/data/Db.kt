@@ -18,7 +18,11 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Entity(tableName = "shots")
+@Entity(tableName = "shots", indices = [
+    androidx.room.Index(value=["failed","scanned","date"]),
+    androidx.room.Index(value=["failed","scanned","deepDone","date"]),
+    androidx.room.Index(value=["ocrVersion","failed"])
+])
 data class Shot(
     @PrimaryKey val id: Long,
     val name: String,
@@ -65,7 +69,8 @@ data class UserRule(
     val keywords: String
 )
 
-data class CardShot(val id: Long, val category: String?, val source: String?, val secondary: String? = null)
+data class ScanStats(val total:Int, val done:Int, val deep:Int, val topics:Int, val failed:Int, val pendingFailures:Int)
+data class CardShot(val id: Long, val category: String?, val source: String?, val secondary: String? = null, val sourceApp: String? = null, val name:String = "")
 data class CatCount(val category: String?, val cnt: Int)
 data class IdEmb(val id: Long, val emb: ByteArray?, val category: String?)
 
@@ -104,10 +109,10 @@ interface ShotDao {
     @Query("UPDATE shots SET deepDone=0 WHERE ocrVersion=0 AND scanned=1")
     suspend fun upgradeOcr()
 
-    @Query("SELECT * FROM shots WHERE scanned=1 AND layoutVersion=0 AND category='מתכונים' AND userCat IS NULL AND id>:after ORDER BY id LIMIT 24")
+    @Query("SELECT * FROM shots WHERE scanned=1 AND layoutVersion<2 AND (category='מתכונים' OR secondary='מתכונים') AND userCat IS NULL AND id>:after ORDER BY id LIMIT 24")
     suspend fun oldRecipes(after: Long): List<Shot>
 
-    @Query("UPDATE shots SET category=:category, secondary=:other, source=:source, layoutVersion=1 WHERE id=:id AND category='מתכונים' AND userCat IS NULL AND layoutVersion=0")
+    @Query("UPDATE shots SET category=:category, secondary=:other, source=:source, layoutVersion=2 WHERE id=:id AND (category='מתכונים' OR secondary='מתכונים') AND userCat IS NULL AND layoutVersion<2")
     suspend fun fixRecipe(id: Long, category: String, other: String?, source: String?)
 
 
@@ -117,7 +122,7 @@ interface ShotDao {
     @Query("SELECT COUNT(*) FROM shots WHERE failed=1 AND scanned=0")
     suspend fun fastFailures(): Int
 
-    @Query("UPDATE shots SET scanned=1, layoutVersion=1, secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
+    @Query("UPDATE shots SET scanned=1, layoutVersion=2, secondary=CASE WHEN userCat IS NULL THEN :other ELSE NULL END, text=:text, norm=:norm, category=COALESCE(userCat,:category), source=:source WHERE id=:id AND scanned=0")
     suspend fun saveQuick(id: Long, text: String, norm: String, category: String, source: String?, other: String? = null)
 
 
@@ -151,14 +156,23 @@ interface ShotDao {
     @Query("SELECT COUNT(*) FROM shots WHERE scanned=1 AND category IS NOT NULL AND category != 'לא מסווג'")
     suspend fun countOrganized(): Int
 
+    @Query("SELECT COUNT(*) AS total, COALESCE(SUM(scanned),0) AS done, COALESCE(SUM(deepDone),0) AS deep, COUNT(CASE WHEN scanned=1 AND category!='לא מסווג' THEN 1 END) AS topics, COALESCE(SUM(failed),0) AS failed, COUNT(CASE WHEN failed=1 AND scanned=0 THEN 1 END) AS pendingFailures FROM shots")
+    suspend fun stats(): ScanStats
+
+    @Query("SELECT * FROM shots WHERE id>:after AND scanned=1 AND layoutVersion<2 AND userCat IS NULL AND category='לא מסווג' AND (source='kan.org' OR text LIKE '%kan.org.il%' OR text LIKE '%kan-news%' OR text LIKE '%כאן חדשות%' OR text LIKE '%haaretz%' OR sourceApp IN ('הארץ','Haaretz','כאן חדשות') OR text LIKE '%grand theft%' OR text LIKE '%prince of persia%' OR text LIKE '%lost vikings%' OR text LIKE '%rayman%' OR text LIKE '%diablo%') ORDER BY id LIMIT 100")
+    suspend fun oldTopics(after:Long):List<Shot>
+
+    @Query("UPDATE shots SET category=:cat,source=COALESCE(:src,source) WHERE id=:id AND category='לא מסווג' AND userCat IS NULL")
+    suspend fun updateTopic(id:Long, cat:String, src:String?)
+
     // ---- browsing / search ----
-    @Query("SELECT id,category,source,secondary FROM shots WHERE (:cat IS NULL OR category=:cat OR secondary=:cat) ORDER BY date DESC,id DESC")
+    @Query("SELECT id,category,source,secondary,sourceApp,name FROM shots WHERE (:cat IS NULL OR category=:cat OR secondary=:cat) ORDER BY date DESC,id DESC")
     suspend fun browse(cat: String?): List<CardShot>
 
-    @Query("SELECT s.id,s.category,s.source,s.secondary FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q AND (:cat IS NULL OR s.category=:cat OR s.secondary=:cat) ORDER BY s.date DESC,s.id DESC")
+    @Query("SELECT s.id,s.category,s.source,s.secondary,s.sourceApp,s.name FROM shots s JOIN shots_fts f ON s.id=f.rowid WHERE shots_fts MATCH :q AND (:cat IS NULL OR s.category=:cat OR s.secondary=:cat) ORDER BY s.date DESC,s.id DESC")
     suspend fun search(q: String, cat: String? = null): List<CardShot>
 
-    @Query("SELECT id,category,source,secondary FROM shots WHERE id IN (:ids) AND (:cat IS NULL OR category=:cat OR secondary=:cat)")
+    @Query("SELECT id,category,source,secondary,sourceApp,name FROM shots WHERE id IN (:ids) AND (:cat IS NULL OR category=:cat OR secondary=:cat)")
     suspend fun visualCards(ids: List<Long>, cat: String?): List<CardShot>
 
     @Query("SELECT category, COUNT(*) cnt FROM (SELECT category FROM shots WHERE scanned=1 UNION ALL SELECT secondary AS category FROM shots WHERE scanned=1 AND secondary IS NOT NULL AND secondary != category) GROUP BY category ORDER BY cnt DESC")
@@ -230,7 +244,7 @@ interface ShotDao {
     suspend fun needBrain(n: Int): List<Shot>
 }
 
-@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 5, exportSchema = false)
+@Database(entities = [Shot::class, ShotFts::class, UserRule::class], version = 6, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): ShotDao
 
@@ -266,16 +280,24 @@ abstract class Db : RoomDatabase() {
             }
         }
 
+        private val M56 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX index_shots_failed_scanned_date ON shots(failed,scanned,date)")
+                db.execSQL("CREATE INDEX index_shots_failed_scanned_deepDone_date ON shots(failed,scanned,deepDone,date)")
+                db.execSQL("CREATE INDEX index_shots_ocrVersion_failed ON shots(ocrVersion,failed)")
+            }
+        }
+
         fun temporary(c: Context, name: String): Db =
             Room.databaseBuilder(c, Db::class.java, name)
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(M12, M23, M34, M45).build()
+                .addMigrations(M12, M23, M34, M45, M56).build()
 
         @Volatile
         private var inst: Db? = null
         fun get(c: Context): Db = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, Db::class.java, "shots.db")
-                .addMigrations(M12, M23, M34, M45)
+                .addMigrations(M12, M23, M34, M45, M56)
                 .build().also { inst = it }
         }
     }

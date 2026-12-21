@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20004","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20004, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20004", "20003")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20005","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20005, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20005", "20004")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -55,6 +55,12 @@ class ReliabilityTest {
             assertEquals(1L, dao.priority()?.id)
             dao.saveScan(rows.first().copy(category = "auto", scanned = true, deepDone = true))
             assertEquals("manual", dao.one(1)?.category)
+            assertEquals(1050,dao.stats().total)
+            dao.update(rows[5].copy(scanned=true, layoutVersion=1,category="מתכונים",sourceApp="Facebook"))
+            assertEquals(6L,dao.oldRecipes(0).single().id)
+            dao.fixRecipe(6,"לא מסווג",null,null)
+            assertTrue(dao.oldRecipes(0).isEmpty())
+            assertEquals("Facebook",dao.browse("לא מסווג").single().sourceApp)
             dao.markFailed(1050)
             assertEquals(1049L, dao.unscanned(1).single().id)
             dao.retryFailed()

@@ -18,7 +18,7 @@ object Categorizer {
         if (lower.lineSequence().take(6).any { it.trim() == "הארץ" } &&
             ("דקות קריאה" in lower || "פורסם" in lower)) return "הארץ"
         for ((k, v) in sites) if (lower.contains(k)) return v
-        val m = Regex("([a-z0-9-]{3,})\\.(co\\.il|com|net|org|fr)").find(lower)
+        val m = Regex("([a-z0-9-]{3,})\\.(co\\.il|org\\.il|com|net|org|fr)").find(lower)
         return m?.value
     }
 
@@ -45,7 +45,7 @@ object Categorizer {
     // returns (category, detected source)
     fun categorize(fileApp: String?, text: String, labels: List<String>, rules: List<UserRule>): Pair<String, String?> {
         val n = Ocr.norm(text)
-        val src = source(text)
+        val src = Origins.publisher(text,fileApp) ?: source(text)
         for (r in rules) {
             if (r.keywords.split(",").any {
                     val k = Ocr.norm(it.trim())
@@ -59,12 +59,12 @@ object Categorizer {
         fun add(cat: String, pts: Int) {
             score.merge(cat, pts, Int::plus)
         }
-        if (Recipe.matches(n)) add("מתכונים", 6)
+        if (Recipe.matches(text)) add("מתכונים", 6)
         if (listOf("דרושים", "דרושות", "מגייסים", "מגייס ", "we are hiring", "now hiring", "משרה פנויה").any { it in n })
             add("דרושים", 7)
         if (listOf("פסיכולוגים ופסיכולוגיות", "פסיכותרפיה", "פסיכואנליזה", "התמחות בפסיכולוגיה").any { it in n })
             add("פסיכולוגיה", 4)
-        if (listOf("גיימרים", "rdr2", "kingdom come deliverance", "playstation", "xbox").any { it in n })
+        if (listOf("גיימרים", "rdr2", "kingdom come deliverance", "playstation", "xbox", "grand theft auto", "prince of persia", "the lost vikings", "rayman", "diablo ii", "retro games", "video games").any { it in n })
             add("גיימינג", 4)
         if (fileApp != null && chatApps.any { fileApp.lowercase().contains(it) }) add("שיחות", 4)
         for ((cat, groups) in evidence) {
@@ -72,7 +72,7 @@ object Categorizer {
                 for (word in words) if (n.contains(word)) add(cat, w)
             }
         }
-        if (src != null && sites.containsValue(src)) add("כתבות", 3)
+        if (src != null && (sites.containsValue(src) || src=="כאן חדשות")) add("כתבות", 3)
         if (listOf("restaurant", "מסעדה", "הזמנת שולחן", "مطعم", "book a table").any { it in n }) {
             val city = when {
                 listOf("תל אביב", "תל-אביב", "tel aviv", "تل أبيب").any { it in n } -> "תל אביב"

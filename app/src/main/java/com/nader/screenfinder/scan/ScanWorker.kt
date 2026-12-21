@@ -1,5 +1,6 @@
 package com.nader.screenfinder.scan
 
+import androidx.room.withTransaction
 import android.Manifest
 import android.app.Notification
 import android.content.Context
@@ -105,7 +106,27 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         val prefs = c.getSharedPreferences("sf", Context.MODE_PRIVATE)
         val rules = dao.rules()
-        repairRecipes(c, dao, rules)
+        val db = Db.get(c)
+        if (prefs.getInt("topicRevision",0)<2) {
+            var cursor = Long.MIN_VALUE
+            while (true) {
+                val rows = dao.oldTopics(cursor)
+                if (rows.isEmpty()) break
+                db.withTransaction {
+                    for (row in rows) {
+                        val body = row.text.orEmpty()
+                        val publisher = Origins.publisher(body,row.sourceApp,row.source)
+                        val (cat,src) = Categorizer.categorize(row.sourceApp,body,emptyList(),rules)
+                        if (publisher!=null || cat=="גיימינג")
+                            dao.updateTopic(row.id, if (publisher!=null) "כתבות" else cat, publisher ?: src)
+                    }
+                }
+                cursor = rows.last().id
+            }
+            prefs.edit().putInt("topicRevision",2).apply()
+        }
+        repairRecipes(dao, rules)
+        var sinceOrganize = 0
         while (true) {
             val urgent = dao.priority()
             if (urgent != null) {
@@ -115,7 +136,14 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             }
             val batch = dao.unscanned(12 * lanes)
             if (batch.isEmpty()) break
-            val completed = runParallel(batch, dao) { quickPass(c, dao, it, rules) }
+            val writes = java.util.concurrent.ConcurrentLinkedQueue<suspend () -> Unit>()
+            val completed = runParallel(batch, dao) { writes.add(quickPass(c, dao, it, rules)) }
+            db.withTransaction { for (write in writes) write() }
+            sinceOrganize += completed
+            if (sinceOrganize >= 800) {
+                for (src in dao.bigSources(5)) dao.refineArticles(src)
+                sinceOrganize = 0
+            }
             report(c, "טקסט לטיני: ${done.addAndGet(completed)} מתוך $total")
         }
         for (src in dao.bigSources(5)) dao.refineArticles(src)
@@ -157,40 +185,38 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         } finally { bmp.recycle() }
     }
 
-    private suspend fun repairRecipes(c: Context, dao: ShotDao, rules: List<UserRule>) {
+    private suspend fun repairRecipes(dao: ShotDao, rules: List<UserRule>) {
         var after = Long.MIN_VALUE
         while (true) {
             val rows = dao.oldRecipes(after)
             if (rows.isEmpty()) break
-            note("בודק שוב סיווג מתכונים")
-            for (s in rows) {
-                after = s.id
-                try {
-                    val read = readPreview(c, s)
-                    val hit = Posts.classify(s.sourceApp, Posts.regions(read), rules)
-                    val rtl = s.text.orEmpty().lines().filter { line -> line.any { it in '\u0590'..'\u06ff' } }
-                    val saved = Categorizer.categorize(s.sourceApp, rtl.joinToString("\n"), emptyList(), rules)
-                    if (saved.first == "מתכונים" && hit.category != "מתכונים") {
-                        dao.fixRecipe(s.id, saved.first, hit.category.takeUnless { it == "לא מסווג" }, saved.second)
-                    } else if (hit.category == "לא מסווג" && saved.first != "לא מסווג") {
-                        dao.fixRecipe(s.id, saved.first, null, saved.second)
-                    } else dao.fixRecipe(s.id, hit.category, hit.other, hit.source)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Leave the previous row intact and retry on the next launch.
+            Db.get(applicationContext).withTransaction {
+                for (s in rows) {
+                    after = s.id
+                    val raw = s.text.orEmpty()
+                    val (cat,src) = Categorizer.categorize(s.sourceApp,raw,emptyList(),rules)
+                    val valid = Recipe.matches(raw)
+                    val keep = listOfNotNull(s.category,s.secondary)
+                        .filter { it!="מתכונים" || valid }
+                    val edge = (s.sourceApp.equals("facebook", true) || raw.contains("facebook",true)) &&
+                        !valid && cat=="כתבות" && !raw.contains("http",true)
+                    val replacement = if (edge || cat=="מתכונים" && !valid) "לא מסווג" else cat
+                    dao.fixRecipe(s.id, keep.firstOrNull() ?: replacement, keep.getOrNull(1),
+                        if (edge) null else src)
                 }
             }
         }
     }
 
-    private suspend fun quickPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
+    private suspend fun quickPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>): suspend () -> Unit {
         val key = fingerprint(c, s.id)
         val read = key?.let { cachedText[it] } ?: readPreview(c,s).also {
             if (key != null && cachedText.size < 500) cachedText[key] = it
         }
         val hit = Posts.classify(s.sourceApp, Posts.regions(read), rules)
-        dao.saveQuick(s.id, read.text, Ocr.norm(read.text), hit.category, hit.source, hit.other)
+        val body = read.text
+        val norm = Ocr.norm(body)
+        return { dao.saveQuick(s.id, body, norm, hit.category, hit.source, hit.other) }
     }
 
     /** everything a screenshot needs, in one go: latin + hebrew/arabic text, vision, category */
@@ -279,7 +305,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                         text = text,
                         norm = Ocr.norm(text),
                         labels = labels,
-                        category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 1,
+                        category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 2,
                         source = src,
                         scanned = true,
                         heavyOcr = full || s.text.orEmpty().length < 250,

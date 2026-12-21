@@ -38,6 +38,7 @@ object Scanner {
 
     // Screenshot_20240115_143022_Chrome.jpg -> Chrome
     fun sourceApp(name: String): String? {
+        Origins.app(name)?.let { return it }
         val base = name.substringBeforeLast('.')
         val parts = base.split('_')
         if (parts.size >= 4 && parts[0].startsWith("Screenshot", true)) {
@@ -106,12 +107,14 @@ object Scanner {
     fun load(c: Context, id: Long, maxDim: Int): Bitmap? {
         return try {
             val u = uri(id)
+            c.contentResolver.openFileDescriptor(u, "r")?.use { fd ->
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            c.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, bounds)
             var sample = 1
             while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            c.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, opts)
+            }
         } catch (e: Exception) {
             null
         }

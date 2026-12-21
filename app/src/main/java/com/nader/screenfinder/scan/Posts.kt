@@ -18,14 +18,17 @@ object Posts {
     fun cuts(bmp: Bitmap, app: String?, text: String): List<Int> {
         if (!feed.containsMatchIn(app.orEmpty() + "\n" + text) && !story.containsMatchIn(text)) return emptyList()
         val h = bmp.height
-        val w = bmp.width
+        val strip = Bitmap.createScaledBitmap(bmp, 13, h, false)
+        val pixels = IntArray(h*13)
+        try { strip.getPixels(pixels,0,13,0,0,13,h) }
+        finally { if (strip !== bmp) strip.recycle() }
         val rows = ArrayList<Int>()
         var run = -1
         for (y in 0 until h) {
             var level = -1
             var good = true
             for (i in 1..13) {
-                val rgb = bmp.getPixel(w * i / 14, y)
+                val rgb = pixels[y*13+i-1]
                 val r = rgb shr 16 and 255
                 val g = rgb shr 8 and 255
                 val b = rgb and 255
@@ -65,7 +68,7 @@ object Posts {
             val subset = blocks.filter { (it.top+it.bottom)/2 in a until b }
             val content = subset.joinToString("\n") { it.text }
             val center = h/2 in a until b
-            val big = b-a >= h*0.33
+            val big = b-a >= h*0.42
             val complete = (a>0 && b<h && b-a >= h*0.105) ||
                 (header.containsMatchIn(content) && footer.containsMatchIn(content))
             if (!(center || big || complete)) return@mapNotNull null
@@ -77,16 +80,18 @@ object Posts {
                 complete || (mid in h*7/100..h*92/100 && !(a==0 && b==h && feed.containsMatchIn(read.text) && (mid < h*20/100 || mid > h*82/100)) &&
                     !(a==0 && mid < h*31/100 && story.containsMatchIn(read.text.take(420))))
             }
-            Region(a,b,keep.joinToString("\n") { it.text })
+            val central = if (a==0 && b==h && feed.containsMatchIn(read.text))
+                Focus.analyze(1,h,keep).focusText else ""
+            Region(a,b,if (central.length>25) central else keep.joinToString("\n") { it.text })
         }
         return items.sortedByDescending { (it.end-it.start) +
             (if (h/2 in it.start until it.end) h/3 else 0) }.take(2)
     }
 
     fun classify(app: String?, regions: List<Region>, rules: List<UserRule>): Match {
-        val hits = regions.map { Categorizer.categorize(app,it.text,emptyList(),rules) }
-            .filter { it.first != "לא מסווג" }.distinctBy { it.first }
+        val all = regions.map { Categorizer.categorize(app,it.text,emptyList(),rules) }
+        val hits = all.filter { it.first != "לא מסווג" }.distinctBy { it.first }
         val first = hits.firstOrNull()
-        return Match(first?.first ?: "לא מסווג", first?.second, hits.getOrNull(1)?.first)
+        return Match(first?.first ?: "לא מסווג", first?.second ?: all.firstOrNull()?.second, hits.getOrNull(1)?.first)
     }
 }
