@@ -1,0 +1,87 @@
+name: Verify and ship Fast 2.0.9
+on:
+  push:
+    branches: [publish-fast-20009]
+    paths: [.github/workflows/release-fast.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore and validate signed APKs
+        run: |
+          gh api repos/naderpsych/screenshot-finder/actions/artifacts/17596148196/zip > unsigned.zip
+          echo '3df59f6a27c691de3ef8c287fdbf24727c71a3f353fb9fc2fe179495bc1c9fc8  unsigned.zip' | sha256sum -c -
+          unzip unsigned.zip
+          python - <<'PY'
+          from pathlib import Path
+          import io,zlib,base64,struct
+          for k,target in [('app-release','Screenote-Fast.apk'),('arm64','Screenote-Fast-arm64.apk')]:
+              stream=io.BytesIO(zlib.decompress(base64.b64decode(Path('.github/'+k+'.b64').read_bytes())))
+              with open(k+'-unsigned.apk','rb') as f, open(target,'wb') as out:
+                  while True:
+                      offset,n,count=struct.unpack('<III',stream.read(12))
+                      out.write(stream.read(count))
+                      if n==0: break
+                      f.seek(offset)
+                      out.write(f.read(n))
+          PY
+          echo '20f74628b14ff5ff0cf356a855e5964e7c9bd52f378c5e5fe3440f851af467ee  Screenote-Fast.apk' | sha256sum -c -
+          echo '2ccd69364d437d9d380b74d4f653340c353f81e4f54674393f3cebd3f6f12aa8  Screenote-Fast-arm64.apk' | sha256sum -c -
+          curl -fLsS --retry 4 https://github.com/naderpsych/screenshot-finder/releases/download/fast-20005/Screenote-Fast.apk -o 20005.apk
+          echo '6ccb99c519f050c11ff44d6da26457cada9a2d7a16bedadb681fe31854b9ad47  20005.apk' | sha256sum -c -
+          for file in 20005.apk Screenote-Fast*.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$file" | grep 'certificate SHA-256 digest' > "$file.cert"
+            cmp 20005.apk.cert "$file.cert"
+          done
+          echo 'Signatures match'
+          for file in Screenote-Fast*.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$file" >package.txt
+            grep "package: name='com.nader.screenfinder.fast' versionCode='20009'" package.txt
+            grep 'native-code:' package.txt
+            if grep -E "WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|MANAGE_MEDIA" package.txt; then exit 1; fi
+          done
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: |
+            adb install -g 20005.apk
+            adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.5'
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 5
+            adb shell am force-stop com.nader.screenfinder.fast
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 5
+            adb shell ps -A | grep screenfinder || true
+            adb shell am force-stop com.nader.screenfinder.fast
+            adb install -r -g Screenote-Fast.apk
+            sleep 6
+            adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.9'
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 4
+            adb logcat -d -b crash
+            adb shell ps -A | grep screenfinder || true
+            adb shell dumpsys activity activities | grep 'mResumedActivity' || true
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 8
+            adb logcat -d -b crash
+            adb shell dumpsys activity activities | grep screenfinder | head
+            adb shell dumpsys window | grep mCurrentFocus | grep screenfinder
+      - name: Publish both and check downloads
+        run: |
+          gh release create fast-20009 Screenote-Fast.apk Screenote-Fast-arm64.apk --repo naderpsych/screenshot-finder --target b6997a91c08eefed070eec902ca33e43b7bdd15f --prerelease --latest=false --title "Screenote Fast 2.0.9" --notes "Smaller ARM64 build for phones, universal build for existing updaters. Android installer feedback and error details for future updates. Install over the existing version."
+          for file in Screenote-Fast*.apk; do
+            curl -fLsS --retry 5 --retry-all-errors "https://github.com/naderpsych/screenshot-finder/releases/download/fast-20009/$file" -o downloaded
+            cmp "$file" downloaded
+            echo "$file verified"
+          done
