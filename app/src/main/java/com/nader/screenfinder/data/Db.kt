@@ -71,6 +71,9 @@ data class UserRule(
 
 data class ScanStats(val total:Int, val done:Int, val deep:Int, val topics:Int, val failed:Int, val pendingFailures:Int)
 data class CardShot(val id: Long, val category: String?, val source: String?, val secondary: String? = null, val sourceApp: String? = null, val name:String = "")
+data class TopicStamp(val id:Long,val category:String?,val secondary:String?,val source:String?,
+    val sourceApp:String?,val userCat:String?,val deepDone:Boolean,val layoutVersion:Int,val chars:Int)
+data class TopicText(val id:Long,val body:String)
 data class CatCount(val category: String?, val cnt: Int)
 data class IdEmb(val id: Long, val emb: ByteArray?, val category: String?)
 
@@ -178,6 +181,12 @@ interface ShotDao {
 
     @Query("UPDATE shots SET category=:cat,source=COALESCE(:src,source) WHERE id=:id AND category='לא מסווג' AND userCat IS NULL")
     suspend fun updateTopic(id:Long, cat:String, src:String?)
+
+    @Query("SELECT id,category,secondary,source,sourceApp,userCat,deepDone,layoutVersion,COALESCE(length(norm),0) AS chars FROM shots WHERE scanned=1")
+    suspend fun topicStamps():List<TopicStamp>
+
+    @Query("SELECT id,substr(COALESCE(norm,''),1,2400) AS body FROM shots WHERE id IN (:ids)")
+    suspend fun topicTexts(ids:List<Long>):List<TopicText>
 
     // ---- browsing / search ----
     @Query("SELECT id,category,source,secondary,sourceApp,name FROM shots WHERE (:cat IS NULL OR category=:cat OR secondary=:cat) ORDER BY date DESC,id DESC")

@@ -76,6 +76,7 @@ import com.nader.screenfinder.data.Db
 import com.nader.screenfinder.data.CardShot
 import com.nader.screenfinder.scan.Origins
 import com.nader.screenfinder.scan.Articles
+import com.nader.screenfinder.scan.Topics
 import com.nader.screenfinder.data.UserRule
 import com.nader.screenfinder.scan.Brain
 import com.nader.screenfinder.scan.Categorizer
@@ -167,10 +168,12 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var bySource by remember { mutableStateOf(false) }
         var publication by remember { mutableStateOf<String?>(null) }
-        var sections by remember { mutableStateOf<Map<String,Set<Long>>>(emptyMap()) }
+        var index by remember { mutableStateOf<Topics.Index?>(null) }
+        val topicCache = remember { Topics.Cache() }
         var origin by remember { mutableStateOf<String?>(null) }
         var groups by remember { mutableStateOf<Map<String,Set<Long>>>(emptyMap()) }
         var cat by remember { mutableStateOf<String?>(null) }
+        val sections = index?.children?.get(cat.orEmpty()).orEmpty()
         var shots by remember { mutableStateOf(listOf<CardShot>()) }
         var cats by remember { mutableStateOf(listOf<CatCount>()) }
         var emptyCats by remember { mutableStateOf(listOf<String>()) }
@@ -232,7 +235,7 @@ class MainActivity : ComponentActivity() {
                 if (lastRepair != repair) { lastRepair = repair; tick++ }
                 fast = metrics.done to metrics.total
                 deep = metrics.deep
-                organized = metrics.topics
+                organized = index?.classified ?: metrics.topics
                 failed = metrics.failed
                 quickFailed = metrics.pendingFailures
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -248,7 +251,8 @@ class MainActivity : ComponentActivity() {
                     rate = if (speed > 0) "$speed לדקה · כ-${(fast.second - n).coerceAtLeast(0) / speed + 1} דק׳" else ""
                     if (now - start >= 60000) { baseline = n; start = now }
                 }
-                cats = dao.cats()
+                val current = index
+                cats = if (current==null) dao.cats() else current.parents.map { CatCount(it.key,it.value.size) }.sortedByDescending { it.cnt }
                 val filled = cats.mapNotNull { it.category }.toSet()
                 emptyCats = dao.rules().map { it.name }.distinct().filter { it !in filled }
                 delay(3000)
@@ -260,13 +264,21 @@ class MainActivity : ComponentActivity() {
                 delay(30000)
             } while (bySource)
         }
-        LaunchedEffect(cat, cats, tick, fast.second) {
-            if (cat == Articles.KEY) sections = withContext(Dispatchers.Default) {
-                Articles.sections(dao.browse(Articles.KEY))
+        LaunchedEffect(tick) {
+            var first = true
+            while (true) {
+                val updated = withContext(Dispatchers.Default) { topicCache.refresh(dao,first && tick>0) }
+                index = updated
+                cats = updated.parents.map { CatCount(it.key,it.value.size) }.sortedByDescending { it.cnt }
+                organized = updated.classified
+                first=false
+                delay(20000)
             }
         }
-        val selectedPub = publication.takeIf { cat == Articles.KEY }
-        val allowed = selectedPub?.let { sections[it].orEmpty() } ?: origin?.let { groups[it].orEmpty() }
+        val selectedPub = publication?.takeIf { it in sections }
+        val allowed = selectedPub?.let { sections[it] } ?: origin?.let { groups[it].orEmpty() }
+            ?: cat?.let { index?.parents?.get(it) }
+        val dbCat = if (allowed==null) cat else null
         val liveSearch = query.isNotBlank() || cat != null
         LaunchedEffect(query, cat, allowed, tick, organized == 0, fast.second, if (liveSearch) fast.first else 0,
             if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null, fast.first == fast.second, deep == fast.second) {
@@ -275,13 +287,15 @@ class MainActivity : ComponentActivity() {
             searchError = false
             try {
                 if (query.isBlank()) {
-                    shots = dao.browse(cat).let { rows -> if (allowed==null) rows else rows.filter { it.id in allowed } }
+                    shots = withContext(Dispatchers.Default) {
+                        dao.browse(dbCat).let { rows -> if (allowed==null) rows else rows.filter { it.id in allowed } }
+                    }
                     visualIds = emptySet()
                     return@LaunchedEffect
                 }
                 delay(275)
                 val terms = SearchTerms.build(Ocr.norm(query))
-                val textHits = if (terms == null) emptyList() else dao.search(terms, cat)
+                val textHits = if (terms == null) emptyList() else dao.search(terms, dbCat)
                 val qv = withContext(Dispatchers.IO) {
                     TextVec.embed(this@MainActivity, SearchTerms.visual(query))
                 }
@@ -296,7 +310,7 @@ class MainActivity : ComponentActivity() {
                     val best = scores.maxOfOrNull { it.second } ?: 0f
                     scores.filter { it.second >= best - 0.035f }.sortedByDescending { it.second }.map { it.first }
                 }
-                val cards = ids.chunked(400).flatMap { dao.visualCards(it, cat) }.associateBy { it.id }
+                val cards = ids.chunked(400).flatMap { dao.visualCards(it, dbCat) }.associateBy { it.id }
                 visualIds = cards.keys
                 shots = textHits.filter { allowed==null || it.id in allowed } + ids.mapNotNull { cards[it] }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -403,7 +417,7 @@ class MainActivity : ComponentActivity() {
                     rowItems(emptyCats) { name ->
                         FilterChip(
                             selected = cat == name,
-                            onClick = { cat = name; query = "" },
+                            onClick = { publication = null; cat = name; query = "" },
                             label = { Text("$name (0)") })
                     }
                     item {
@@ -411,14 +425,14 @@ class MainActivity : ComponentActivity() {
                     }
                     }
                 }
-                if (!bySource && cat == Articles.KEY) {
+                if (!bySource && cat != null && sections.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            FilterChip(selected = publication == null, onClick = { publication = null },
-                                label = { Text("כל המאמרים") })
+                            FilterChip(selected = selectedPub == null, onClick = { publication = null },
+                                label = { Text(if (cat==Articles.KEY) "כל המאמרים" else "הכל") })
                         }
                         rowItems(sections.keys.toList()) { name ->
-                            FilterChip(selected = publication == name, onClick = { publication = name },
+                            FilterChip(selected = selectedPub == name, onClick = { publication = name },
                                 label = { Text("$name (${sections[name]?.size ?: 0})") })
                         }
                     }
@@ -466,7 +480,7 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    listOfNotNull(s.sourceApp?.let { Origins.group(it) }, Articles.title(s.category)?.takeUnless { it == "לא מסווג" }, Articles.title(s.secondary), s.source?.let { if (Articles.known(it)) it else "קישור: $it" }, if (s.id in visualIds) "דמיון חזותי" else null).distinct().joinToString(" · ").ifBlank { "לא מסווג" },
+                                    listOfNotNull(s.sourceApp?.let { Origins.group(it) }, Articles.title(cat), selectedPub, Articles.title(s.category)?.takeUnless { it == "לא מסווג" }, Articles.title(s.secondary), s.source?.let { if (Articles.known(it)) it else "קישור: $it" }, if (s.id in visualIds) "דמיון חזותי" else null).distinct().joinToString(" · ").ifBlank { "לא מסווג" },
                                     color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { inspect = s.id }) { Text("טקסט") }
