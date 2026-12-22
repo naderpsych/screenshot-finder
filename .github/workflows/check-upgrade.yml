@@ -1,0 +1,41 @@
+name: Verify direct upgrade
+on:
+  push:
+    branches: [check-upgrade-205-208]
+    paths: [.github/workflows/check-upgrade.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check both public APKs
+        run: |
+          for v in 20005 20008; do
+            curl -fLsS --retry 4 "https://github.com/naderpsych/screenshot-finder/releases/download/fast-$v/Screenote-Fast.apk" -o "$v.apk"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$v.apk" > "$v.txt"
+            grep 'certificate SHA-256 digest' "$v.txt" > "$v.cert"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$v.apk" > "$v.pkg"
+            grep -E '^package:|^native-code:|^targetSdkVersion' "$v.pkg"
+          done
+          echo "6ccb99c519f050c11ff44d6da26457cada9a2d7a16bedadb681fe31854b9ad47  20005.apk" | sha256sum -c -
+          echo "7b7ca2acb7f8c56f259531e44589d82cf09f1ec0a9c29b33ce307250013208f2  20008.apk" | sha256sum -c -
+          cmp 20005.cert 20008.cert
+          echo 'Signatures match'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: |
+            adb install 20005.apk
+            adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.5'
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            adb install -r 20008.apk
+            adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.8'
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 4
+            adb shell pidof com.nader.screenfinder.fast
