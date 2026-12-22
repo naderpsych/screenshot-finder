@@ -34,8 +34,20 @@ jobs:
             adb install 20005.apk
             adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.5'
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 5
+            adb shell pm grant com.nader.screenfinder.fast android.permission.READ_MEDIA_IMAGES
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 5
+            adb shell ps -A | grep screenfinder || true
             adb install -r 20008.apk
+            sleep 6
             adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.8'
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
             sleep 4
-            adb shell pidof com.nader.screenfinder.fast
+            adb logcat -d -b crash
+            adb shell ps -A | grep screenfinder || true
+            adb shell dumpsys activity activities | grep 'mResumedActivity' || true
+            adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
+            sleep 8
+            adb logcat -d -b crash
+            adb shell ps -A | grep screenfinder
