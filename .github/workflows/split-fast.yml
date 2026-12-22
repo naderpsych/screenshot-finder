@@ -1,0 +1,27 @@
+name: Separate packages
+on:
+  push:
+    branches: [split-fast-20009]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/naderpsych/screenshot-finder/actions/artifacts/17596148196/zip > unsigned.zip
+          echo '3df59f6a27c691de3ef8c287fdbf24727c71a3f353fb9fc2fe179495bc1c9fc8  unsigned.zip' | sha256sum -c -
+          unzip unsigned.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Universal
+          path: app-release-unsigned.apk
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Arm
+          path: arm64-unsigned.apk
+          compression-level: 0
