@@ -30,7 +30,8 @@ class ReliabilityTest {
             val old=File(updates,"Screenote-20005.apk").apply { writeText("old") }
             val future=File(updates,"Screenote-20009.apk").apply { writeText("new") }
             val other=File(updates,"file.db").apply { writeText("other") }
-            Updates.cleanup(root,20008)
+            val log=Updates.cleanup(root,20008)
+            assertTrue(log.single().contains("Screenote-20005.apk"))
             assertFalse(old.exists())
             assertTrue(future.exists())
             assertTrue(other.exists())

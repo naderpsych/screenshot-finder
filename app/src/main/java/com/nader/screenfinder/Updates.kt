@@ -15,14 +15,25 @@ import org.json.JSONArray
 
 object Updates {
     // Remove only installers from our own cache, never files in Downloads.
-    internal fun cleanup(cache: File, installed: Int) {
+    internal fun cleanup(cache: File, installed: Int):List<String> {
+        val result=mutableListOf<String>()
         val pattern=Regex("""Screenote-([0-9]+)\.apk""")
         val expired=System.currentTimeMillis()-86400000L
         File(cache,"updates").listFiles()?.forEach { file ->
             val code=pattern.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
             if (file.isFile && ((code!=null && code<=installed) ||
                 (file.name.startsWith("download") && file.extension=="apk" && file.lastModified()<expired)))
-                file.delete()
+                result.add(file.name+" · "+if (file.delete()) "נמחק" else "לא נמחק")
+        }
+        return result
+    }
+
+    internal fun recordCleanup(c:android.content.Context) {
+        val prefs=c.getSharedPreferences("installers",android.content.Context.MODE_PRIVATE)
+        val removed=cleanup(c.cacheDir,BuildConfig.VERSION_CODE)
+        if (removed.isNotEmpty() || prefs.getInt("version",0)!=BuildConfig.VERSION_CODE) {
+            val details=removed.joinToString("\n").ifBlank { "בפתיחה הראשונה לא נמצאו קובצי התקנה ישנים לניקוי" }
+            prefs.edit().putInt("version",BuildConfig.VERSION_CODE).putString("report",details).apply()
         }
     }
 
@@ -103,6 +114,8 @@ object Updates {
             require(next.packageName == a.packageName && next.versionCode == r.version)
             require(!next.signatures.isNullOrEmpty() && next.signatures.contentEquals(installed.signatures))
             check(tmp.renameTo(apk))
+            a.getSharedPreferences("installers",android.content.Context.MODE_PRIVATE).edit()
+                .putString("download",apk.absolutePath).apply()
             apk
         } finally {
             request.disconnect()

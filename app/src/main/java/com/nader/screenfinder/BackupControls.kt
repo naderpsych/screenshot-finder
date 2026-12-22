@@ -20,10 +20,14 @@ internal fun InstallerStatus() {
     val c=LocalContext.current
     var status by remember { mutableStateOf("בודק קובצי התקנה…") }
     var expanded by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf("") }
     var files by remember { mutableStateOf("") }
     val dir=remember { File(c.cacheDir,"updates") }
     LaunchedEffect(Unit) {
         while (true) {
+            val prefs=c.getSharedPreferences("installers",android.content.Context.MODE_PRIVATE)
+            report=listOfNotNull(prefs.getString("download",null)?.let { "מיקום ההורדה האחרונה\n$it" },
+                prefs.getString("report",null)).joinToString("\n")
             val list=withContext(Dispatchers.IO) {
                 if (!dir.exists()) emptyList() else dir.listFiles()?.filter { it.isFile && it.extension=="apk" }
                     ?.map { it.name to it.length() }
@@ -34,9 +38,13 @@ internal fun InstallerStatus() {
             delay(3000)
         }
     }
-    TextButton(onClick={ expanded=!expanded }) { Text(status,fontSize=13.sp) }
+    TextButton(onClick={ expanded=!expanded }) { Text(if (expanded) "הסתר פירוט עדכונים" else "איפה נשמרו העדכונים?") }
+    Text(status,fontSize=13.sp)
     if (expanded) {
-        Text(dir.absolutePath,fontSize=12.sp)
+        Text("תיקיית עדכונים פרטית",fontSize=13.sp)
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(dir.absolutePath+"\n"+report,fontSize=12.sp)
+        }
         if (files.isNotEmpty()) Text(files,fontSize=12.sp)
         Text("קובצי התקנה של גרסאות שכבר הותקנו נמחקים בפתיחה הבאה. תוצאות הסריקה נשמרות בנפרד.",fontSize=12.sp)
     }

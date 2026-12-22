@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) {
             if (!granted) launcher.launch(perms())
-            withContext(Dispatchers.IO) { Updates.cleanup(cacheDir,BuildConfig.VERSION_CODE) }
+            withContext(Dispatchers.IO) { Updates.recordCleanup(applicationContext) }
         }
         if (!granted) {
             Text(
