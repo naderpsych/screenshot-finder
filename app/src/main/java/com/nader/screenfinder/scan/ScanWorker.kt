@@ -149,7 +149,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             return true
         }
         var repairing = true
-        var sinceOrganize = 0
+
         while (true) {
             val urgent = dao.priority()
             if (urgent != null) {
@@ -166,14 +166,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val writes = java.util.concurrent.ConcurrentLinkedQueue<suspend () -> Unit>()
             val completed = runParallel(batch, dao) { writes.add(quickPass(c, dao, it, rules)) }
             db.withTransaction { for (write in writes) write() }
-            sinceOrganize += completed
-            if (sinceOrganize >= 800) {
-                for (src in dao.bigSources(5)) dao.refineArticles(src)
-                sinceOrganize = 0
-            }
             report(c, "טקסט לטיני: ${done.addAndGet(completed)} מתוך $total")
         }
-        for (src in dao.bigSources(5)) dao.refineArticles(src)
         cachedText.clear()
         val deep = AtomicInteger(dao.countDeep())
         while (prefs.getBoolean("extended", false)) {
@@ -184,7 +178,6 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
         if (!prefs.getBoolean("extended", false)) return Result.success()
 
-        for (src in dao.bigSources(5)) dao.refineArticles(src)
         heal(c, dao)
 
         organize(dao)
@@ -445,10 +438,6 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     private suspend fun autoOrganize(dao: ShotDao) {
         try {
-            for (src in dao.bigSources(20)) {
-                dao.refineArticles(src)
-                dao.adoptSource(src)
-            }
             val counts = HashMap<String, Int>()
             for (l in dao.unclassifiedLabels()) {
                 l.split(" ")

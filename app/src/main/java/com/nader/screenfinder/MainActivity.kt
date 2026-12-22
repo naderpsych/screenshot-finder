@@ -75,6 +75,7 @@ import com.nader.screenfinder.data.CatCount
 import com.nader.screenfinder.data.Db
 import com.nader.screenfinder.data.CardShot
 import com.nader.screenfinder.scan.Origins
+import com.nader.screenfinder.scan.Articles
 import com.nader.screenfinder.data.UserRule
 import com.nader.screenfinder.scan.Brain
 import com.nader.screenfinder.scan.Categorizer
@@ -164,7 +165,9 @@ class MainActivity : ComponentActivity() {
         val dao = remember { Db.get(this).dao() }
         val scope = rememberCoroutineScope()
         var query by remember { mutableStateOf("") }
-        var bySource by remember { mutableStateOf(true) }
+        var bySource by remember { mutableStateOf(false) }
+        var publication by remember { mutableStateOf<String?>(null) }
+        var sections by remember { mutableStateOf<Map<String,Set<Long>>>(emptyMap()) }
         var origin by remember { mutableStateOf<String?>(null) }
         var groups by remember { mutableStateOf<Map<String,Set<Long>>>(emptyMap()) }
         var cat by remember { mutableStateOf<String?>(null) }
@@ -206,6 +209,7 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
             if (uri != null) scope.launch {
                 val msg = Backup.import(this@MainActivity, uri)
+                withContext(Dispatchers.Default) { Articles.regroup(Db.get(this@MainActivity)) }
                 ScanWorker.followUp(this@MainActivity)
                 tick++
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
@@ -213,6 +217,11 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(Unit) {
+            if (!prefs.getBoolean("groupArticles206",false)) {
+                withContext(Dispatchers.Default) { Articles.regroup(Db.get(this@MainActivity)) }
+                prefs.edit().putBoolean("groupArticles206",true).apply()
+                tick++
+            }
             var start = android.os.SystemClock.elapsedRealtime()
             var baseline = -1
             var wasDeep = false
@@ -251,7 +260,13 @@ class MainActivity : ComponentActivity() {
                 delay(30000)
             } while (bySource)
         }
-        val allowed = origin?.let { groups[it].orEmpty() }
+        LaunchedEffect(cat, cats, tick, fast.second) {
+            if (cat == Articles.KEY) sections = withContext(Dispatchers.Default) {
+                Articles.sections(dao.browse(Articles.KEY))
+            }
+        }
+        val selectedPub = publication.takeIf { cat == Articles.KEY }
+        val allowed = selectedPub?.let { sections[it].orEmpty() } ?: origin?.let { groups[it].orEmpty() }
         val liveSearch = query.isNotBlank() || cat != null
         LaunchedEffect(query, cat, allowed, tick, organized == 0, fast.second, if (liveSearch) fast.first else 0,
             if (liveSearch) deep else 0, if (liveSearch) cats else null, viewer != null, fast.first == fast.second, deep == fast.second) {
@@ -310,7 +325,7 @@ class MainActivity : ComponentActivity() {
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text((origin ?: cat)?.let { "חיפוש בתוך $it" } ?: "חיפוש בכל הסקרינשוטים...") },
+                    placeholder = { Text((selectedPub ?: origin ?: Articles.title(cat))?.let { "חיפוש בתוך $it" } ?: "חיפוש בכל הסקרינשוטים...") },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -361,6 +376,7 @@ class MainActivity : ComponentActivity() {
                     item {
                         AssistChip(onClick = {
                             bySource = !bySource
+                            publication = null
                             origin = null
                             cat = null
                         }, label = { Text(if (bySource) "לפי נושא" else "לפי מקור") })
@@ -368,7 +384,7 @@ class MainActivity : ComponentActivity() {
                     item {
                         FilterChip(
                             selected = origin == null && cat == null && query.isBlank(),
-                            onClick = { origin = null; cat = null; query = "" },
+                            onClick = { publication = null; origin = null; cat = null; query = "" },
                             label = { Text("הכל") })
                     }
                     if (bySource) {
@@ -377,11 +393,11 @@ class MainActivity : ComponentActivity() {
                                 label = { Text("$name (${groups[name]?.size ?: 0})") })
                         }
                     } else {
-                    rowItems(cats.filter { it.category != null }) { cc ->
+                    rowItems(cats.filter { it.category != null }.sortedBy { if (it.category==Articles.KEY) 0 else 1 }) { cc ->
                         FilterChip(
                             selected = cat == cc.category,
-                            onClick = { cat = cc.category; query = "" },
-                            label = { Text("${cc.category} (${cc.cnt})") })
+                            onClick = { publication = null; cat = cc.category; query = "" },
+                            label = { Text("${Articles.title(cc.category)} (${cc.cnt})") })
                     }
                     // categories the user created that have no matches yet still deserve a place
                     rowItems(emptyCats) { name ->
@@ -393,6 +409,18 @@ class MainActivity : ComponentActivity() {
                     item {
                         AssistChip(onClick = { showRule = true }, label = { Text("+ קטגוריה") })
                     }
+                    }
+                }
+                if (!bySource && cat == Articles.KEY) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(selected = publication == null, onClick = { publication = null },
+                                label = { Text("כל המאמרים") })
+                        }
+                        rowItems(sections.keys.toList()) { name ->
+                            FilterChip(selected = publication == name, onClick = { publication = name },
+                                label = { Text("$name (${sections[name]?.size ?: 0})") })
+                        }
                     }
                 }
                 if (query.isNotBlank()) {
@@ -438,7 +466,7 @@ class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    listOfNotNull(s.sourceApp?.let { Origins.group(it) }, s.category?.takeUnless { it == "לא מסווג" }, s.secondary, s.source, if (s.id in visualIds) "דמיון חזותי" else null).distinct().joinToString(" · ").ifBlank { "לא מסווג" },
+                                    listOfNotNull(s.sourceApp?.let { Origins.group(it) }, Articles.title(s.category)?.takeUnless { it == "לא מסווג" }, Articles.title(s.secondary), s.source?.let { if (Articles.known(it)) it else "קישור: $it" }, if (s.id in visualIds) "דמיון חזותי" else null).distinct().joinToString(" · ").ifBlank { "לא מסווג" },
                                     color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { inspect = s.id }) { Text("טקסט") }
@@ -494,8 +522,8 @@ class MainActivity : ComponentActivity() {
             fun apply(name: String) {
                 if (name.isBlank()) return
                 scope.launch {
-                    dao.setUserCat(target.id, name.trim())
-                    shots = shots.map { if (it.id == target.id) it.copy(category = name.trim(), secondary = null) else it }
+                    dao.setUserCat(target.id, Articles.key(name.trim()))
+                    shots = shots.map { if (it.id == target.id) it.copy(category = Articles.key(name.trim()), secondary = null) else it }
                     Toast.makeText(
                         this@MainActivity,
                         "נשמר. הסיווג יעזור בזיהוי תמונות שטרם סווגו",
@@ -513,7 +541,7 @@ class MainActivity : ComponentActivity() {
                     Column {
                         LazyColumn(Modifier.heightIn(max = 260.dp)) {
                             rowItems(
-                                (emptyCats + cats.mapNotNull { it.category })
+                                (emptyCats + Articles.TITLE + cats.mapNotNull { Articles.title(it.category) })
                                     .filter { it != "לא מסווג" }.distinct()
                             ) { name ->
                                 Text(

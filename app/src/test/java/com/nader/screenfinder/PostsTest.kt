@@ -53,7 +53,7 @@ class PostsTest {
             com.nader.screenfinder.data.CardShot(2,null,null,sourceApp="Chrome"))
         val groups = Origins.buckets(cards)
         assertEquals(setOf(1L),groups["פייסבוק"])
-        assertEquals(groups["פייסבוק"],groups["כאן חדשות"])
+        assertFalse(groups.containsKey("כאן חדשות"))
         assertEquals(setOf(2L),groups["אתרי אינטרנט"])
         val news = classify(emptyList(), Ocr.Block("https://www.kan.org.il/content/kan-news",260,290))
         assertEquals("כתבות", news.category)
@@ -105,5 +105,25 @@ class PostsTest {
         val parts = Posts.regions(read)
         assertTrue("alarabiya" in Posts.searchable(read,parts,"Facebook"))
         assertEquals(2,parts.size)
+    }
+
+    @Test fun sourcesAndArticleSectionsAreIndependent() {
+        val rows = listOf(
+            com.nader.screenfinder.data.CardShot(1,"כתבות","הארץ",sourceApp="Facebook"),
+            com.nader.screenfinder.data.CardShot(2,"כתבות","mako.co.il",sourceApp="Chrome"),
+            com.nader.screenfinder.data.CardShot(3,"דרושים","example.com",sourceApp="Facebook"),
+            com.nader.screenfinder.data.CardShot(4,"לימודים","ynet","כתבות","Chrome"),
+            com.nader.screenfinder.data.CardShot(5,"כתבות","unknown.com",sourceApp="Chrome"))
+        val sections = Articles.sections(rows)
+        assertEquals(setOf(1L),sections["הארץ"])
+        assertEquals(setOf(2L),sections["מאקו"])
+        assertEquals(setOf(4L),sections["ynet"])
+        assertEquals(setOf(5L),sections[Articles.OTHER])
+        assertEquals(setOf("פייסבוק","אתרי אינטרנט"),Origins.buckets(rows).keys)
+        assertEquals("מאמרים",Articles.title("כתבות"))
+        assertEquals("מעריב", Articles.identify("https://www.maariv.co.il/news", "Facebook"))
+        assertEquals("התראות", Categorizer.categorize(null,"Notification settings ynet", emptyList(),emptyList()).first)
+        assertEquals("דרושים", Categorizer.categorize("Facebook","אפשרות להשתלב בעבודה www.example.com",emptyList(),emptyList()).first)
+        assertEquals("פסיכולוגיה", Categorizer.categorize("Facebook","מכון לאבחון פסיכולוגי example.com",emptyList(),emptyList()).first)
     }
 }

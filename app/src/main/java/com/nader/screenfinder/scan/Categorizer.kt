@@ -3,21 +3,12 @@ package com.nader.screenfinder.scan
 import com.nader.screenfinder.data.UserRule
 
 object Categorizer {
-    private val sites = mapOf(
-        "haaretz" to "הארץ", "ynet" to "ynet", "mako" to "מאקו", "walla" to "וואלה",
-        "timeout" to "טיים אאוט", "n12" to "N12", "globes" to "גלובס",
-        "calcalist" to "כלכליסט", "themarker" to "דה מרקר", "wikipedia" to "ויקיפדיה",
-        "srugim" to "סרוגים", "kikar" to "כיכר השבת", "marmiton" to "Marmiton",
-        "alarabiya" to "אל-ערביה", "aljazeera" to "אל-ג'זירה"
-    )
     private val chatApps = setOf("whatsapp", "telegram", "messenger", "messages")
     private val foodLabels = setOf("food", "dessert", "cake", "dish", "cuisine", "baked goods", "fast food", "snack")
 
     fun source(text: String): String? {
         val lower = text.lowercase()
-        if (lower.lineSequence().take(6).any { it.trim() == "הארץ" } &&
-            ("דקות קריאה" in lower || "פורסם" in lower)) return "הארץ"
-        for ((k, v) in sites) if (lower.contains(k)) return v
+        Articles.identify(lower,null)?.let { return it }
         val m = Regex("([a-z0-9-]{3,})\\.(co\\.il|org\\.il|com|net|org|fr)").find(lower)
         return m?.value
     }
@@ -45,7 +36,7 @@ object Categorizer {
     // returns (category, detected source)
     fun categorize(fileApp: String?, text: String, labels: List<String>, rules: List<UserRule>): Pair<String, String?> {
         val n = Ocr.norm(text)
-        val src = Origins.publisher(text,fileApp) ?: source(text)
+        val src = Articles.identify(text,fileApp) ?: source(text)
         for (r in rules) {
             if (r.keywords.split(",").any {
                     val k = Ocr.norm(it.trim())
@@ -59,11 +50,12 @@ object Categorizer {
         fun add(cat: String, pts: Int) {
             score.merge(cat, pts, Int::plus)
         }
+        if (Articles.notification(text)) return "התראות" to null
         if (Recipe.matches(text)) add("מתכונים", 6)
-        if (listOf("דרושים", "דרושות", "מגייסים", "מגייס ", "we are hiring", "now hiring", "משרה פנויה").any { it in n })
+        if (listOf("דרושים", "דרושות", "מגייסים", "מגייס ", "we are hiring", "now hiring", "משרה פנויה", "אפשרות להשתלב בעבודה", "מחפשים עובדים", "הצעת עבודה").any { it in n })
             add("דרושים", 7)
         if ("קבלה לתואר" in n || "תנאי קבלה" in n) add("לימודים", 5)
-        if (listOf("פסיכולוגים ופסיכולוגיות", "פסיכותרפיה", "פסיכואנליזה", "התמחות בפסיכולוגיה", "בפסיכולוגיה קלינית", "פסיכולוגיה קלינית", "תואר שני בפסיכולוגיה").any { it in n })
+        if (listOf("פסיכולוגים ופסיכולוגיות", "פסיכותרפיה", "פסיכואנליזה", "התמחות בפסיכולוגיה", "בפסיכולוגיה קלינית", "פסיכולוגיה קלינית", "תואר שני בפסיכולוגיה", "אבחון פסיכולוגי", "אבחון פסיכודיאגנוסטי").any { it in n })
             add("פסיכולוגיה", 5)
         if (listOf("גיימרים", "rdr2", "kingdom come deliverance", "playstation", "xbox", "grand theft auto", "prince of persia", "the lost vikings", "rayman", "diablo ii", "retro games", "video games").any { it in n })
             add("גיימינג", 4)
@@ -73,7 +65,7 @@ object Categorizer {
                 for (word in words) if (n.contains(word)) add(cat, w)
             }
         }
-        if (src != null && (sites.containsValue(src) || src=="כאן חדשות")) add("כתבות", 3)
+        if (Articles.known(src)) add("כתבות", 3)
         if (listOf("restaurant", "מסעדה", "הזמנת שולחן", "مطعم", "book a table").any { it in n }) {
             val city = when {
                 listOf("תל אביב", "תל-אביב", "tel aviv", "تل أبيب").any { it in n } -> "תל אביב"

@@ -239,14 +239,18 @@ interface ShotDao {
     suspend fun neighbors(id: Long, from: Long, to: Long): List<Shot>
 
     // ---- self organizing ----
-    @Query("SELECT source FROM shots WHERE scanned=1 AND source IS NOT NULL GROUP BY source HAVING COUNT(*) >= :min")
-    suspend fun bigSources(min: Int): List<String>
+    @Query("""SELECT * FROM shots WHERE scanned=1 AND userCat IS NULL AND id>:after
+        AND (category LIKE 'כתבות · %' OR (category=source AND source IS NOT NULL)
+        OR (category IN ('כתבות','לא מסווג') AND
+        (source IS NOT NULL OR sourceApp IN ('הארץ','Haaretz','mako','ynet','מעריב','כאן חדשות')
+        OR norm LIKE '%אבחון פסיכו%' OR norm LIKE '%אפשרות להשתלב בעבודה%'
+        OR norm LIKE '%maariv%' OR norm LIKE '%israelhayom%')))
+        AND category NOT IN (SELECT name FROM rules) ORDER BY id LIMIT 100""")
+    suspend fun legacyTopics(after:Long):List<Shot>
 
-    @Query("UPDATE shots SET category='כתבות · ' || :src WHERE source=:src AND category='כתבות' AND userCat IS NULL")
-    suspend fun refineArticles(src: String): Int
-
-    @Query("UPDATE shots SET category=:src WHERE source=:src AND category='לא מסווג' AND userCat IS NULL")
-    suspend fun adoptSource(src: String): Int
+    @Query("""UPDATE shots SET category=:topic,source=:publisher WHERE id=:id
+        AND userCat IS NULL AND category=:before AND norm IS :oldNorm""")
+    suspend fun regroup(id:Long,before:String,oldNorm:String?,topic:String,publisher:String?)
 
     @Query("SELECT labels FROM shots WHERE category='לא מסווג' AND labels IS NOT NULL AND labels != ''")
     suspend fun unclassifiedLabels(): List<String>

@@ -41,11 +41,7 @@ object Origins {
         for (row in rows) {
             val app = row.sourceApp ?: Origins.app(row.name)
             val origin = byName.getOrPut(app) { group(app) }
-            val source = row.source?.takeIf { it.isNotBlank() }
-            if (origin != UNKNOWN || source == null)
-                result.getOrPut(origin) { HashSet() }.add(row.id)
-            if (source != null && source != origin)
-                result.getOrPut(source) { HashSet() }.add(row.id)
+            result.getOrPut(origin) { HashSet() }.add(row.id)
         }
         return result.entries.sortedByDescending { it.value.size }.associate { it.key to it.value }
     }

@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20006","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20006, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20006", "20005")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20007","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20007, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20007", "20006")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -70,6 +70,15 @@ class ReliabilityTest {
             assertEquals("manual",dao.one(7)?.category)
             assertEquals(7L,dao.search("central*").single().id)
             assertTrue(dao.oldTrays(0).isEmpty())
+            dao.update(rows[7].copy(scanned=true,deepDone=true,norm="example.com",category="example.com",source="example.com"))
+            dao.update(rows[8].copy(scanned=true,category="כתבות · מאקו",source="מאקו"))
+            dao.update(rows[9].copy(scanned=true,category="example.com",source="example.com",userCat="example.com"))
+            com.nader.screenfinder.scan.Articles.regroup(db)
+            assertEquals("כתבות",dao.one(9)?.category)
+            assertEquals("לא מסווג",dao.one(8)?.category)
+            assertEquals(true,dao.one(8)?.deepDone)
+            assertTrue(dao.search("example*").any { it.id==8L })
+            assertEquals("example.com",dao.one(10)?.category)
             dao.markFailed(1050)
             assertEquals(1049L, dao.unscanned(1).single().id)
             dao.retryFailed()
