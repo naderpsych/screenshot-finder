@@ -31,15 +31,16 @@ jobs:
           arch: x86_64
           target: google_apis
           script: |
-            adb install 20005.apk
+            adb install -g 20005.apk
             adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.5'
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
             sleep 5
-            adb shell pm grant com.nader.screenfinder.fast android.permission.READ_MEDIA_IMAGES
+            adb shell am force-stop com.nader.screenfinder.fast
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
             sleep 5
             adb shell ps -A | grep screenfinder || true
-            adb install -r 20008.apk
+            adb shell am force-stop com.nader.screenfinder.fast
+            adb install -r -g 20008.apk
             sleep 6
             adb shell dumpsys package com.nader.screenfinder.fast | grep 'versionName=2.0.8'
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
@@ -50,4 +51,5 @@ jobs:
             adb shell am start -W -n com.nader.screenfinder.fast/com.nader.screenfinder.MainActivity
             sleep 8
             adb logcat -d -b crash
-            adb shell ps -A | grep screenfinder
+            adb shell dumpsys activity activities | grep screenfinder | head
+            adb shell dumpsys window | grep mCurrentFocus | grep screenfinder
