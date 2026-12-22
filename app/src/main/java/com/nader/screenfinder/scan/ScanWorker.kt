@@ -88,6 +88,8 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val c = applicationContext
         if (c.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) return Result.success()
         val dao = Db.get(c).dao()
+        if (!c.getSharedPreferences("sf", Context.MODE_PRIVATE).getBoolean("startChosen",false)
+            && dao.countAll()==0) return Result.success()
         note("בודק שינויים...")
         try {
             Scanner.diff(c, dao) { rows ->

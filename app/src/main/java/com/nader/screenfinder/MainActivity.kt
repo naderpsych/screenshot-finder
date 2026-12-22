@@ -71,6 +71,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.nader.screenfinder.data.Backup
+import com.nader.screenfinder.data.LocalBackup
 import com.nader.screenfinder.data.CatCount
 import com.nader.screenfinder.data.Db
 import com.nader.screenfinder.data.CardShot
@@ -150,10 +151,11 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.RequestMultiplePermissions()
         ) {
             granted = hasPerm()
-            if (granted) ScanWorker.enqueue(this)
+
         }
         LaunchedEffect(Unit) {
-            if (!granted) launcher.launch(perms()) else ScanWorker.enqueue(this@MainActivity)
+            if (!granted) launcher.launch(perms())
+            withContext(Dispatchers.IO) { Updates.cleanup(cacheDir,BuildConfig.VERSION_CODE) }
         }
         if (!granted) {
             Text(
@@ -199,12 +201,28 @@ class MainActivity : ComponentActivity() {
         var brainReady by remember { mutableStateOf(Brain.available(this)) }
         var brainProgress by remember { mutableStateOf<Int?>(null) }
 
+        var chooseStart by remember { mutableStateOf(false) }
+        var transferring by remember { mutableStateOf(false) }
+        var transferResult by remember { mutableStateOf("") }
+        fun startScanning() {
+            prefs.edit().putBoolean("startChosen",true).apply()
+            chooseStart=false
+            ScanWorker.enqueue(this@MainActivity)
+        }
+        LaunchedEffect(dao) {
+            if (prefs.getBoolean("startChosen",false) || dao.countAll()>0) startScanning()
+            else chooseStart=true
+        }
+
         // backup and restore of the scanning work (the pictures themselves stay untouched)
         val exporter = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream")
         ) { uri ->
             if (uri != null) scope.launch {
+                transferring=true
                 val msg = Backup.export(this@MainActivity, uri)
+                transferResult=msg
+                transferring=false
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
@@ -212,10 +230,17 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.OpenDocument()
         ) { uri ->
             if (uri != null) scope.launch {
+                transferring=true
                 val msg = Backup.import(this@MainActivity, uri)
-                withContext(Dispatchers.Default) { Articles.regroup(Db.get(this@MainActivity)) }
-                ScanWorker.followUp(this@MainActivity)
-                tick++
+                transferResult=msg
+                if (msg.startsWith(Backup.RESTORED)) {
+                    withContext(Dispatchers.Default) { Articles.regroup(Db.get(this@MainActivity)) }
+                    prefs.edit().putBoolean("startChosen",true).apply()
+                    chooseStart=false
+                    ScanWorker.followUp(this@MainActivity)
+                    tick++
+                }
+                transferring=false
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
@@ -335,6 +360,21 @@ class MainActivity : ComponentActivity() {
                         Icon(Icons.Filled.Settings, contentDescription = "הגדרות",
                             modifier = Modifier.size(24.dp), tint = Color.White)
                     }
+                }
+                if (chooseStart || transferring) {
+                    Column(Modifier.fillMaxWidth().padding(vertical=20.dp)) {
+                        if (transferring) {
+                            Text("מעביר את נתוני הסריקה…")
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        } else {
+                            Text("יש לך גיבוי מסריקה קודמת?",fontSize=18.sp)
+                            Text("אפשר לשחזר לפני הסריקה. בחר את הקובץ העדכני ב־Download/Screenote או במקום שבו שמרת אותו.")
+                            Button(onClick={ importer.launch(arrayOf("*/*")) }) { Text("שחזור מגיבוי") }
+                            TextButton(onClick={ startScanning() }) { Text("התחל ללא גיבוי") }
+                            if (transferResult.isNotBlank()) Text(transferResult)
+                        }
+                    }
+                    return@Column
                 }
                 OutlinedTextField(
                     value = query,
@@ -591,6 +631,7 @@ class MainActivity : ComponentActivity() {
                         Text("Screenote Fast · גרסה ${BuildConfig.VERSION_NAME}", color = Color.White,
                             fontWeight = FontWeight.SemiBold)
                         UpdateButton()
+                        InstallerStatus()
                         TextButton(onClick = { aboutExpanded = !aboutExpanded }) {
                             Text(if (aboutExpanded) "הסתר מידע" else "אודות האפליקציה")
                         }
@@ -598,7 +639,7 @@ class MainActivity : ComponentActivity() {
                             Text(
                                 "מוצא סקרינשוטים לפי מה שכתוב בהם ולפי מה שרואים בהם. " +
                                     "הכל קורה בטלפון - שום תמונה לא נשלחת לשום מקום, וגם לא נמחקת או משתנה: " +
-                                    "לאפליקציה אין בכלל הרשאת כתיבה.\n\n" +
+                                    "הגישה לצילומי המסך היא לקריאה בלבד.\n\n" +
 
                                     "הסריקה הראשונית קוראת טקסט לטיני בתצוגה מוקטנת. " +
                                     "הפעל הרחבה כדי לקרוא עברית וערבית כשיש פחות מ־250 תווים לטיניים ולזהות תמונות. " +
@@ -680,12 +721,16 @@ class MainActivity : ComponentActivity() {
                             }) { Text("סריקה מלאה לכל הישנים") }
                         }
                         HorizontalDivider()
-                        Text("גיבוי וכלים", color = Accent, fontWeight = FontWeight.Bold,
+                        Text("גיבוי ושחזור", color = Accent, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 8.dp))
+                        Text("הגיבוי נשאר גם אחרי הסרה ומכיל טקסט גלוי וקטגוריות, ללא התמונות. לפני הסרה יש לוודא שהגיבוי נשמר ואומת.",fontSize=13.sp)
+                        if (Build.VERSION.SDK_INT>=29) LocalCopyControls()
                         Row {
-                            TextButton(onClick = { exporter.launch("screenote-backup.db") }) { Text("גבה") }
-                            TextButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("שחזר") }
+                            TextButton(enabled=!transferring,onClick = { exporter.launch("screenote-backup.db") }) { Text("ייצוא למיקום אחר") }
+                            TextButton(enabled=!transferring,onClick = { importer.launch(arrayOf("*/*")) }) { Text("שחזר") }
                         }
+                        if (transferring) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (transferResult.isNotBlank()) Text(transferResult,color=Accent)
                         when {
                                 brainProgress != null -> TextButton(onClick = { Brain.cancel() }) {
                                     Text("בטל הורדה $brainProgress%")

@@ -23,11 +23,25 @@ class ReliabilityTest {
     @get:Rule val perm: GrantPermissionRule =
         GrantPermissionRule.grant(android.Manifest.permission.READ_EXTERNAL_STORAGE)
 
+    @Test fun installerCleanup() {
+        val root=File(ctx.cacheDir,"cleanup-test")
+        val updates=File(root,"updates").apply { mkdirs() }
+        try {
+            val old=File(updates,"Screenote-20005.apk").apply { writeText("old") }
+            val future=File(updates,"Screenote-20009.apk").apply { writeText("new") }
+            val other=File(updates,"file.db").apply { writeText("other") }
+            Updates.cleanup(root,20008)
+            assertFalse(old.exists())
+            assertTrue(future.exists())
+            assertTrue(other.exists())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20008","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20008, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20008", "20007")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20009","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20009, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20009", "20008")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -125,6 +139,17 @@ class ReliabilityTest {
             assertTrue(text, "chocolate" in text && "vanilla" in text)
             Scanner.diff(ctx, dao)
             dao.setUserCat(id, "original")
+            dao.saveQuick(id,"saved example","saved example","manual",null)
+            if (android.os.Build.VERSION.SDK_INT>=29) {
+                val copy=checkNotNull(LocalBackup.save(ctx,false))
+                try {
+                    dao.delete(listOf(id))
+                    assertTrue(Backup.import(ctx,copy).startsWith(Backup.RESTORED))
+                    assertEquals("saved example",dao.one(id)?.text)
+                    assertTrue(dao.one(id)?.scanned==true)
+                    assertEquals("original",dao.one(id)?.userCat)
+                } finally { ctx.contentResolver.delete(copy,null,null) }
+            }
             val backup = Uri.fromFile(file)
             val result = Backup.export(ctx, backup)
             assertTrue(result, result.contains("נשמר") && !result.contains("נכשלה"))

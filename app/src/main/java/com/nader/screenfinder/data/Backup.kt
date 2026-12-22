@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 object Backup {
+    const val SAVED="הגיבוי נשמר ואומת"
+    const val RESTORED="השחזור הסתיים"
     // Never replace or close the live file. Room validates and migrates a disposable copy.
     private suspend fun temporary(c: Context, action: suspend (String) -> String): String =
         withContext(Dispatchers.IO) {
@@ -40,7 +42,9 @@ object Backup {
         val snapshot = Db.temporary(c, name)
         try {
             live.withTransaction {
-                batches(live.dao()) { snapshot.dao().insertAll(it) }
+                snapshot.withTransaction {
+                    batches(live.dao()) { snapshot.dao().insertAll(it) }
+                }
                 for (rule in live.dao().rules()) snapshot.dao().addRule(rule)
                 check(snapshot.dao().countAll() == live.dao().countAll())
             }
@@ -51,7 +55,19 @@ object Backup {
         checkNotNull(c.contentResolver.openOutputStream(target, "wt")).use { out ->
             file.inputStream().use { check(it.copyTo(out) == file.length()) }
         }
-        "הגיבוי נשמר"
+        // Verify the saved copy before reporting success or retiring any prior copy.
+        fun digest(input: java.io.InputStream):ByteArray = input.use {
+            val md=java.security.MessageDigest.getInstance("SHA-256")
+            val buf=ByteArray(65536)
+            while (true) {
+                val count=it.read(buf)
+                if (count<0) break
+                md.update(buf,0,count)
+            }
+            md.digest()
+        }
+        check(digest(file.inputStream()).contentEquals(digest(checkNotNull(c.contentResolver.openInputStream(target)))))
+        SAVED
     }
 
     suspend fun import(c: Context, source: Uri): String = temporary(c) { name ->
@@ -78,6 +94,7 @@ object Backup {
                     if (rules.add(rule.name)) dao.addRule(rule.copy(id = 0))
                 }
                 batches(backup.dao()) { rows ->
+                    val additions=mutableListOf<Shot>()
                     for (row in rows) {
                         val candidates = gallery[row.name].orEmpty()
                         val match = candidates.firstOrNull { it.id == row.id && it.date == row.date }
@@ -92,18 +109,23 @@ object Backup {
                             continue
                         }
                         val manual = old?.userCat ?: row.userCat
-                        val base = if (old != null && old.scanned && !old.failed) old else row
+                        val base = when {
+                            old==null || !old.scanned || old.failed -> row
+                            row.deepDone && !row.failed && !old.deepDone -> row
+                            else -> old
+                        }
                         val merged = base.copy(id = match.id, userCat = manual,
-                            category = manual ?: base.category)
-                        if (old == null) dao.insertAll(listOf(merged)) else dao.update(merged)
+                            category = manual ?: base.category, secondary = if (manual==null) base.secondary else null)
+                        if (old == null) additions.add(merged) else dao.update(merged)
                         applied++
                     }
+                    if (additions.isNotEmpty()) dao.insertAll(additions)
                 }
             }
         } finally {
             backup.close()
         }
-        "השחזור הסתיים · הותאמו $applied · ללא התאמה $skipped"
+        "$RESTORED · הותאמו $applied · ללא התאמה $skipped"
     }
 
     private fun java.io.InputStream.readNBytesCompat(n: Int): String {

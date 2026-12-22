@@ -14,6 +14,18 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 
 object Updates {
+    // Remove only installers from our own cache, never files in Downloads.
+    internal fun cleanup(cache: File, installed: Int) {
+        val pattern=Regex("""Screenote-([0-9]+)\.apk""")
+        val expired=System.currentTimeMillis()-86400000L
+        File(cache,"updates").listFiles()?.forEach { file ->
+            val code=pattern.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+            if (file.isFile && ((code!=null && code<=installed) ||
+                (file.name.startsWith("download") && file.extension=="apk" && file.lastModified()<expired)))
+                file.delete()
+        }
+    }
+
     private const val repo = "naderpsych/screenshot-finder"
     private const val api = "https://api.github.com/repos/$repo/releases?per_page=50"
     data class Release(val version: Int, val size: Long, val digest: String) {
