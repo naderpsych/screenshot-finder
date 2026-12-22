@@ -39,9 +39,18 @@ jobs:
           arch: x86_64
           target: google_apis
           script: gradle connectedDebugAndroidTest
-      - run: gradle assembleRelease
+      - name: Build universal and ARM64 updates
+        run: |
+          mkdir -p packages
+          gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk packages/
+          gradle assembleRelease -PphoneOnly
+          cp app/build/outputs/apk/release/app-release-unsigned.apk packages/arm64-unsigned.apk
+          unzip -Z1 packages/arm64-unsigned.apk > entries.txt
+          grep -q '^lib/arm64-v8a/' entries.txt
+          if grep -q '^lib/x86_64/' entries.txt; then exit 1; fi
       - uses: actions/upload-artifact@v4
         with:
           name: Fast-Unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          path: packages/*.apk
           compression-level: 0

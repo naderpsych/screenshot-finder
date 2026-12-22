@@ -28,9 +28,9 @@ class ReliabilityTest {
         val updates=File(root,"updates").apply { mkdirs() }
         try {
             val old=File(updates,"Screenote-20005.apk").apply { writeText("old") }
-            val future=File(updates,"Screenote-20009.apk").apply { writeText("new") }
+            val future=File(updates,"Screenote-20010.apk").apply { writeText("new") }
             val other=File(updates,"file.db").apply { writeText("other") }
-            val log=Updates.cleanup(root,20008)
+            val log=Updates.cleanup(root,20009)
             assertTrue(log.single().contains("Screenote-20005.apk"))
             assertFalse(old.exists())
             assertTrue(future.exists())
@@ -40,9 +40,13 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20009","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20009, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20009", "20008")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20010","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20010, Updates.parse(json)?.version)
+        val both = json.replace("307000000", "123").replace("Fast.apk", "Fast-arm64.apk").replace("}]}]", "}," + json.substringAfter("assets\":["))
+        assertEquals(123L, Updates.parse(both, true)?.size)
+        assertEquals(307000000L, Updates.parse(both, false)?.size)
+        assertTrue(InstallResult.explain(android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT).contains("התנגשות"))
+        assertNull(Updates.parse(json.replace("20010", "20009")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {

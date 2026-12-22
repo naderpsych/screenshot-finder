@@ -5,7 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import androidx.core.content.FileProvider
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.pm.PackageInstaller
+import android.os.Build
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
@@ -39,11 +43,11 @@ object Updates {
 
     private const val repo = "naderpsych/screenshot-finder"
     private const val api = "https://api.github.com/repos/$repo/releases?per_page=50"
-    data class Release(val version: Int, val size: Long, val digest: String) {
-        val url get() = "https://github.com/$repo/releases/download/fast-$version/Screenote-Fast.apk"
+    data class Release(val version: Int, val size: Long, val digest: String, val arm: Boolean = false) {
+        val url get() = "https://github.com/$repo/releases/download/fast-$version/Screenote-Fast${if (arm) "-arm64" else ""}.apk"
     }
 
-    fun parse(json: String): Release? {
+    fun parse(json: String, arm64: Boolean = "arm64-v8a" in Build.SUPPORTED_ABIS): Release? {
         val rows = JSONArray(json)
         var best: Release? = null
         for (i in 0 until rows.length()) {
@@ -55,11 +59,14 @@ object Updates {
             val assets = item.getJSONArray("assets")
             for (j in 0 until assets.length()) {
                 val asset = assets.getJSONObject(j)
-                if (asset.optString("name") != "Screenote-Fast.apk") continue
+                val name = asset.optString("name")
+                val arm = arm64 && name == "Screenote-Fast-arm64.apk"
+                if (!arm && name != "Screenote-Fast.apk") continue
                 val digest = asset.optString("digest").removePrefix("sha256:")
                 val size = asset.getLong("size")
                 require(size in 1L..800000000L && digest.matches(Regex("[a-f0-9]{64}")))
-                best = Release(version, size, digest)
+                best = Release(version, size, digest, arm)
+                if (arm) break
             }
         }
         return best
@@ -107,12 +114,12 @@ object Updates {
                     }
                 }
             }
-            require(count == r.size && hash.digest().joinToString("") { "%02x".format(it) } == r.digest)
+            require(count == r.size && hash.digest().joinToString("") { "%02x".format(it) } == r.digest) { "ההורדה חלקית או פגומה" }
             val pm = a.packageManager
             val next = checkNotNull(pm.getPackageArchiveInfo(tmp.path, PackageManager.GET_SIGNATURES))
             val installed = pm.getPackageInfo(a.packageName, PackageManager.GET_SIGNATURES)
-            require(next.packageName == a.packageName && next.versionCode == r.version)
-            require(!next.signatures.isNullOrEmpty() && next.signatures.contentEquals(installed.signatures))
+            require(next.packageName == a.packageName && next.versionCode == r.version) { "גרסה או מזהה יישום שגויים" }
+            require(!next.signatures.isNullOrEmpty() && next.signatures.contentEquals(installed.signatures)) { "חתימת העדכון שונה מהחתימה המותקנת" }
             check(tmp.renameTo(apk))
             a.getSharedPreferences("installers",android.content.Context.MODE_PRIVATE).edit()
                 .putString("download",apk.absolutePath).apply()
@@ -123,14 +130,73 @@ object Updates {
         }
     }
 
-    fun install(a: Activity, file: File): Boolean {
+    suspend fun install(a: Activity, file: File): Boolean {
         if (!a.packageManager.canRequestPackageInstalls()) {
             a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.packageName)))
             return false
         }
-        val uri = FileProvider.getUriForFile(a, a.packageName + ".updates", file)
-        a.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        withContext(Dispatchers.IO) {
+            val installer = a.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(a.packageName)
+                setSize(file.length())
+                if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            }
+            val id = installer.createSession(params)
+            try {
+                installer.openSession(id).use { session ->
+                    session.openWrite("base.apk", 0, file.length()).use { out ->
+                        file.inputStream().use { it.copyTo(out, 65536) }
+                        session.fsync(out)
+                    }
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    val callback = PendingIntent.getBroadcast(a, id, Intent(a, InstallResult::class.java), flags)
+                    InstallResult.save(a, "")
+                    session.commit(callback.intentSender)
+                }
+            } catch (e: Exception) {
+                runCatching { installer.abandonSession(id) }
+                throw e
+            }
+        }
         return true
+    }
+}
+
+class InstallResult : BroadcastReceiver() {
+    companion object {
+        fun save(c: Context, msg: String) {
+            c.getSharedPreferences("installers", Context.MODE_PRIVATE).edit()
+                .putString("result" + BuildConfig.VERSION_CODE, msg).apply()
+        }
+
+        fun explain(status: Int): String = when (status) {
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "המערכת חסמה את ההתקנה"
+            PackageInstaller.STATUS_FAILURE_ABORTED -> "ההתקנה בוטלה או הופסקה"
+            PackageInstaller.STATUS_FAILURE_INVALID -> "אנדרואיד דחה את קובץ ההתקנה"
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> "התנגשות עם חבילה מותקנת"
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "בעיית אחסון בזמן ההתקנה"
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "העדכון אינו תואם למכשיר"
+            else -> "ההתקנה נכשלה"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onReceive(c: Context, i: Intent) {
+        val status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> try {
+                val prompt = checkNotNull(i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+                c.startActivity(prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                save(c, "לא ניתן לפתוח את אישור ההתקנה · " + e.javaClass.simpleName)
+            }
+            PackageInstaller.STATUS_SUCCESS -> save(c, "")
+            else -> {
+                val detail = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(450)
+                save(c, "${explain(status)} ($status)\n$detail")
+            }
+        }
     }
 }

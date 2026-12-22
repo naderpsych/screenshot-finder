@@ -813,6 +813,16 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun UpdateButton() {
+        val prefs = remember { getSharedPreferences("installers", MODE_PRIVATE) }
+        val key = "result" + BuildConfig.VERSION_CODE
+        var result by remember { mutableStateOf(prefs.getString(key, "").orEmpty()) }
+        androidx.compose.runtime.DisposableEffect(prefs) {
+            val watcher = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, k ->
+                if (k == key) result = p.getString(key, "").orEmpty()
+            }
+            prefs.registerOnSharedPreferenceChangeListener(watcher)
+            onDispose { prefs.unregisterOnSharedPreferenceChangeListener(watcher) }
+        }
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
         var note by remember { mutableStateOf("") }
@@ -833,17 +843,21 @@ class MainActivity : ComponentActivity() {
                                 note = "מוריד עדכון $it%"
                             }
                             file = apk
+                            note = "מכין התקנה…"
                             note = if (Updates.install(this@MainActivity, apk)) "אשר את ההתקנה במסך של אנדרואיד"
                                 else "אפשר התקנה ממקור זה, חזור ולחץ על התקן"
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        note = "העדכון לא הושלם. בדוק חיבור ומקום פנוי ונסה שוב"
+                        note = "העדכון לא הושלם · ${e.javaClass.simpleName} · ${e.message.orEmpty().take(200)}"
                     } finally { busy = false }
                 }
             }) { Text(if (file != null) "התקן" else if (release != null) "הורד והתקן" else "בדוק עדכונים") }
-            if (note.isNotEmpty()) Text(note, color = Accent, fontSize = 13.sp)
+            if (note.isNotEmpty() && (result.isBlank() || !note.startsWith("אשר את"))) Text(note, color = Accent, fontSize = 13.sp)
+            if (result.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text("ניסיון ההתקנה האחרון · $result", color = Accent, fontSize = 14.sp)
+            }
         }
     }
 }

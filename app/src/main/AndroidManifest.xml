@@ -24,6 +24,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/screenote_updates" />
         </provider>
+        <receiver android:name=".InstallResult" android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true">
