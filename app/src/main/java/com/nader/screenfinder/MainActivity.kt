@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
         var showRule by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
         var assign by remember { mutableStateOf<CardShot?>(null) }
+        var infoId by remember { mutableStateOf<Long?>(null) }
         var inspect by remember { mutableStateOf<Long?>(null) }
         var viewer by remember { mutableStateOf<Int?>(null) }
         var tick by remember { mutableStateOf(0) }
@@ -462,18 +463,16 @@ class MainActivity : ComponentActivity() {
 
             val vi = viewer
             if (vi != null && shots.isNotEmpty()) {
-                BackHandler { viewer = null }
+                var zoom by remember { mutableStateOf(Zoom()) }
+                BackHandler { if (zoom.scale>1f) zoom=Zoom() else viewer = null }
                 val pager = rememberPagerState(initialPage = vi.coerceIn(0, shots.size - 1)) { shots.size }
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                    HorizontalPager(state = pager, userScrollEnabled = zoom.scale==1f, modifier = Modifier.fillMaxSize()) { page ->
                         val s = shots[page]
                         Column(Modifier.fillMaxSize()) {
-                            AsyncImage(
-                                model = Scanner.uri(s.id),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.weight(1f).fillMaxWidth()
-                            )
+                            PhotoViewer(id=s.id, zoom=if (page==pager.currentPage) zoom else Zoom(),
+                                change={ if (page==pager.currentPage) zoom=it },
+                                info={ infoId=s.id },modifier=Modifier.weight(1f).fillMaxWidth())
                             Row(
                                 Modifier.fillMaxWidth().padding(10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -495,6 +494,12 @@ class MainActivity : ComponentActivity() {
                             .clickable { viewer = null }
                     )
                 }
+            }
+        }
+
+        infoId?.let { id ->
+            PhotoInfo(id,index?.parents?.filterValues { id in it }?.keys?.toList().orEmpty()) {
+                infoId=null
             }
         }
 

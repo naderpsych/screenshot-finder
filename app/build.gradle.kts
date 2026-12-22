@@ -12,8 +12,8 @@ android {
         applicationId = "com.nader.screenfinder.fast"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20006
-        versionName = "2.0.6"
+        versionCode = 20007
+        versionName = "2.0.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // modern phones are 64 bit; dropping the 32 bit copies of the native engines
         // cuts about a quarter of the download (x86_64 stays for the CI emulator)

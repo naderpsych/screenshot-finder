@@ -25,9 +25,9 @@ class ReliabilityTest {
 
     @Test fun channelFiltering() {
         val digest = "a".repeat(64)
-        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20007","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
-        assertEquals(20007, Updates.parse(json)?.version)
-        assertNull(Updates.parse(json.replace("20007", "20006")))
+        val json = """[{"tag_name":"v100"},{"tag_name":"fast-20008","assets":[{"name":"Screenote-Fast.apk","size":307000000,"digest":"sha256:$digest"}]}]"""
+        assertEquals(20008, Updates.parse(json)?.version)
+        assertNull(Updates.parse(json.replace("20008", "20007")))
     }
 
     @Test fun databaseBehaviour(): Unit = runBlocking {
@@ -112,6 +112,11 @@ class ReliabilityTest {
             canvas.drawText("Last vanilla recipe", 60f, 5040f, paint)
             ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bmp.recycle()
+            val details=photoDetails(ctx,id)
+            assertTrue(details.toString(),details["שם הקובץ"].orEmpty().contains("Demo"))
+            assertEquals("image/png",details["סוג הקובץ"])
+            assertTrue(details["תיקייה"].orEmpty().contains("Screenshots"))
+            assertTrue(details.containsKey("גודל הקובץ"))
             val text = Ocr.read(ctx, id, 650).first.lowercase()
             assertTrue(text, "chocolate" in text && "vanilla" in text)
             Scanner.diff(ctx, dao)
