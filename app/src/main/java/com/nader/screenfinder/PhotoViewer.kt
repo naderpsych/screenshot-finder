@@ -126,10 +126,24 @@ internal fun photoDetails(context:Context,id:Long):Map<String,String> {
             val date=taken ?: value(Media.DATE_ADDED)?.toLongOrNull()?.takeIf { it>0 }?.times(1000L)
             if (date!=null) fields[if (taken==null) "נוסף לגלריה" else "מועד הצילום"]=
                 SimpleDateFormat("dd/MM/yyyy  HH:mm:ss",Locale.UK).format(Date(date))
-            val w=value(Media.WIDTH)?.toIntOrNull() ?: 0
-            val h=value(Media.HEIGHT)?.toIntOrNull() ?: 0
+            var w=value(Media.WIDTH)?.toIntOrNull() ?: 0
+            var h=value(Media.HEIGHT)?.toIntOrNull() ?: 0
+            var bytes=value(Media.SIZE)?.toLongOrNull() ?: 0L
+            if (bytes<=0 || w<=0 || h<=0) {
+                try {
+                    context.contentResolver.openFileDescriptor(Scanner.uri(id),"r")?.use { fd ->
+                        if (bytes<=0) bytes=fd.statSize
+                        if (w<=0 || h<=0) {
+                            val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                            android.graphics.BitmapFactory.decodeFileDescriptor(fd.fileDescriptor,null,opts)
+                            w=opts.outWidth
+                            h=opts.outHeight
+                        }
+                    }
+                } catch (_:Exception) { /* Keep all fields already supplied by MediaStore. */ }
+            }
             if (w>0 && h>0) fields["רוחב × גובה"]="\u200E$w × $h px"
-            value(Media.SIZE)?.toLongOrNull()?.let { fields["גודל הקובץ"]=Formatter.formatFileSize(context,it) }
+            if (bytes>0) fields["גודל הקובץ"]=Formatter.formatFileSize(context,bytes)
             value(Media.MIME_TYPE)?.let { fields["סוג הקובץ"]=it }
             val path=if (Build.VERSION.SDK_INT>=29) value(Media.RELATIVE_PATH) else null
             (path ?: value(Media.BUCKET_DISPLAY_NAME))?.let { fields["תיקייה"]=it }

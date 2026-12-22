@@ -112,11 +112,15 @@ class ReliabilityTest {
             canvas.drawText("Last vanilla recipe", 60f, 5040f, paint)
             ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bmp.recycle()
+            kotlinx.coroutines.withTimeout(12000L) {
+                while (Scanner.list(ctx).none { it.id==id }) kotlinx.coroutines.delay(250)
+            }
             val details=photoDetails(ctx,id)
             assertTrue(details.toString(),details["שם הקובץ"].orEmpty().contains("Demo"))
             assertEquals("image/png",details["סוג הקובץ"])
-            assertTrue(details["תיקייה"].orEmpty().contains("Screenshots"))
-            assertTrue(details.containsKey("גודל הקובץ"))
+            assertTrue(details.toString(),details["תיקייה"].orEmpty().contains("Screenshots"))
+            assertTrue(details.toString(),details.containsKey("גודל הקובץ"))
+            assertTrue(details.toString(),details["רוחב × גובה"].orEmpty().contains("1080 × 5200"))
             val text = Ocr.read(ctx, id, 650).first.lowercase()
             assertTrue(text, "chocolate" in text && "vanilla" in text)
             Scanner.diff(ctx, dao)
