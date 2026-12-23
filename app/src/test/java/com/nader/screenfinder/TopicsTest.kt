@@ -34,4 +34,22 @@ class TopicsTest {
         val items=(1..4).map { row(it,"קבוצת חובבי השטח\nטיולים") }
         assertEquals(4,Topics.build(items).children["טיולים"]?.get("קבוצה · חובבי השטח")?.size)
     }
+    @Test fun avoidVisualGuesses() {
+        for ((topic,text) in listOf("רכב" to "NYT Cooking\nPasta recipe","ספורט" to "الرئيس يطعم الشعب",
+            "מקומות" to "Z1234","מסמכים וגרפים" to "Check again soon for more memories")) {
+            assertFalse(topic in row(1,text,primary=topic).tags)
+            assertEquals(setOf(topic),row(2,text,manual=topic).tags)
+            assertFalse(topic in TopicEvidence.correct(topic,null,Ocr.norm(text),"Facebook",emptyList()).toList())
+        }
+        assertTrue("מתכונים" in row(3,"NYT Cooking\nPasta recipe",primary="רכב").tags)
+        assertTrue("תעופה" in row(4,"FlyDubai cabin",primary="רכב").tags)
+        assertTrue("רכב" in row(5,"ביטוח רכב").tags)
+        assertEquals("דרושים" to null,TopicEvidence.correct("מקומות","דרושים","",null,emptyList()))
+    }
+    @Test fun skipOnlyRichSinglePost() {
+        assertTrue(Posts.skipImage("hello ".repeat(50),null))
+        assertFalse(Posts.skipImage("hello ".repeat(50),"כתבות"))
+        assertFalse(Posts.skipImage("123 ".repeat(90),null))
+        assertFalse(Posts.skipImage("",null))
+    }
 }

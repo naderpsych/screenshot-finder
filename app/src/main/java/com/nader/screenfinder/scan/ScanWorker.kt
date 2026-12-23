@@ -9,6 +9,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Process
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
@@ -86,10 +88,12 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     private suspend fun scan(): Result {
         val c = applicationContext
+        val sliceStart = android.os.SystemClock.elapsedRealtime()
         if (c.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) return Result.success()
         val dao = Db.get(c).dao()
         if (!c.getSharedPreferences("sf", Context.MODE_PRIVATE).getBoolean("startChosen",false)
             && dao.countAll()==0) return Result.success()
+        c.getSharedPreferences("sf",Context.MODE_PRIVATE).edit().remove("foregroundError").apply()
         note("בודק שינויים...")
         try {
             Scanner.diff(c, dao) { rows ->
@@ -128,6 +132,17 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             prefs.edit().putInt("topicRevision",2).apply()
         }
         repairRecipes(dao, rules)
+        // Re-evaluate legacy image guesses from stored, focused OCR. Never reset scan flags.
+        var lastGuess = Long.MIN_VALUE
+        while (true) {
+            val rows = dao.guessedTopics(lastGuess, TopicEvidence.guesses)
+            if (rows.isEmpty()) break
+            for (row in rows) {
+                val fixed = TopicEvidence.correct(row.category, row.secondary, row.norm.orEmpty(), row.sourceApp, rules)
+                dao.replaceGuess(row.id,row.category,row.secondary,row.norm,fixed.first,fixed.second)
+            }
+            lastGuess = rows.last().id
+        }
         if (prefs.getInt("repairVersion",0)<2) prefs.edit().putInt("repairVersion",2).apply()
         var repairAfter = Long.MIN_VALUE
         suspend fun repairBatch(): Boolean {
@@ -171,32 +186,26 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             report(c, "טקסט לטיני: ${done.addAndGet(completed)} מתוך $total")
         }
         cachedText.clear()
-        val deep = AtomicInteger(dao.countDeep())
+        val initialDeep = dao.countDeep()
+        val deep = AtomicInteger(initialDeep)
         while (prefs.getBoolean("extended", false)) {
+            currentCoroutineContext().ensureActive()
+            // Checkpoint before the usual worker execution limit. Re-enter via the persisted queue.
+            if (deep.get() > initialDeep && android.os.SystemClock.elapsedRealtime() - sliceStart >= 6 * 60_000L) {
+                followUp(c)
+                return Result.success()
+            }
             val batch = dao.priority()?.let { listOf(it) } ?: dao.needDeep(2 * lanes)
             if (batch.isEmpty()) break
             val completed = runParallel(batch, dao) { fullPass(c, dao, it, rules) }
-            report(c, "עברית, ערבית ותמונות: ${deep.addAndGet(completed)} מתוך $total")
+            report(c, "עברית וערבית: ${deep.addAndGet(completed)} מתוך $total")
         }
         if (!prefs.getBoolean("extended", false)) return Result.success()
 
         heal(c, dao)
 
-        organize(dao)
         brainPass(c, dao)
         return Result.success()
-    }
-
-    private suspend fun organize(dao: ShotDao) {
-        try {
-            Learner.run(dao)
-        } catch (e: Exception) {
-        }
-        try {
-            Grouper.run(dao)
-        } catch (e: Exception) {
-        }
-        autoOrganize(dao)
     }
 
     private suspend fun readPreview(c: Context, s: Shot): Posts.Read {
@@ -242,7 +251,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         return { dao.saveQuick(s.id, body, norm, hit.category, hit.source, hit.other) }
     }
 
-    /** everything a screenshot needs, in one go: latin + hebrew/arabic text, vision, category */
+    /** everything a screenshot needs, in one go: Latin and focused Hebrew/Arabic OCR, then text classification */
     private suspend fun fullPass(c: Context, dao: ShotDao, s: Shot, rules: List<UserRule>) {
         val key = if (s.ocrVersion == -1) null else fingerprint(c, s.id)
         val previous = key?.let { recognized[it] }?.let { dao.one(it) }
@@ -252,11 +261,16 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             dao.saveScan(previous.copy(id = s.id, name = s.name, date = s.date))
             return
         }
+        val full = s.ocrVersion == -1 || c.getSharedPreferences("sf", Context.MODE_PRIVATE)
+            .getBoolean("precise", false)
+        if (!full && s.scanned && s.layoutVersion >= 3 && !s.heavyOcr &&
+            Posts.skipImage(s.norm,s.secondary)) {
+            dao.saveScan(s.copy(deepDone=true,failed=false,ocrVersion=0))
+            return
+        }
         val bmp = Meter.time(Meter.decode) { Scanner.load(c, s.id, 1200) }
         checkNotNull(bmp) { "Cannot decode screenshot" }
         try {
-            val full = s.ocrVersion == -1 || c.getSharedPreferences("sf", Context.MODE_PRIVATE)
-                .getBoolean("precise", false)
             val cached = s.text?.takeIf {
                 !full && s.scanned && !s.heavyOcr && s.layoutVersion>=1 &&
                     Posts.reusable(s.sourceApp,it,s.secondary)
@@ -264,7 +278,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val (detected, blocks) = if (cached != null) {
                 cached to emptyList<Ocr.Block>()
             } else if (full) {
-                Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height) }
+                Meter.time(Meter.heavy) { Ocr.read(c, s.id, bmp.height, includeRtl=false) }
             } else Ocr.latinBlocks(bmp)
             val layout = Posts.Read(detected, blocks, bmp.height, Posts.cuts(bmp, s.sourceApp, detected))
             val regions = if (!cached.isNullOrEmpty())
@@ -275,9 +289,7 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val parts = regions.map { region ->
                 val rtl = when {
                     !needsRtl || (!full && region.text.length >= 250) -> ""
-                    full && !localize -> detected.lines().filter { line ->
-                        line.any { it in '\u0590'..'\u06ff' }
-                    }.joinToString("\n")
+                    full -> Ocr.readRegion(c,s.id,bmp.height,region.start,region.end)
                     else -> {
                         val tile = Bitmap.createBitmap(bmp, 0, region.start, bmp.width, region.end-region.start)
                         try { Ocr.heavy(c, tile) } finally { if (tile !== bmp) tile.recycle() }
@@ -285,72 +297,29 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
                 region.copy(text = (region.text + "\n" + rtl).trim())
             }
-            val text = if (full) detected.ifBlank { s.text.orEmpty() } else
-                (listOf(detected) + parts.map { part -> part.text.lines().filter { line ->
-                    line.any { it in '\u0590'..'\u06ff' }
-                }.joinToString("\n") }).joinToString("\n").trim()
-            val focus = Focus.analyze(bmp.width, bmp.height, blocks)
-            val primary = regions.firstOrNull()
-            val picture = if (primary != null && localize)
-                Focus.Box(0,primary.start,bmp.width,primary.end) else focus.crop
-
-            // the visual model looks at the picture, not at the surrounding interface
-            val view = picture?.let { r ->
-                try {
-                    val top = r.top.coerceIn(0, bmp.height - 8)
-                    val h = r.height.coerceIn(8, bmp.height - top)
-                    Bitmap.createBitmap(bmp, 0, top, bmp.width, h)
-                } catch (e: Throwable) {
-                    null
-                }
-            } ?: bmp
-            val emb = Meter.time(Meter.clip) { Clip.embed(c, view) }
-            val focused = Posts.focused(layout,parts,s.sourceApp)
-            val searchText = if (focused) Posts.searchable(layout,parts,s.sourceApp) else text
-            val mlLabels = if (text.length < 80 && (!focused || primary!=null)) Ocr.labels(view) else emptyList()
-            if (view !== bmp) view.recycle()
-
-            val visual = emb?.let { Clip.tagsFrom(it) }
-            var labels = (mlLabels.joinToString(" ") + " " + (visual?.words ?: "")).trim()
-            if (!focused && text.length < 80 && emb != null) {
-                labels = (labels + " " + borrowContext(dao, s, emb)).trim()
-            }
+            val text = (listOf(detected) + parts.map { part -> part.text.lines().filter { line ->
+                line.any { it in '\u0590'..'\u06ff' }
+            }.joinToString("\n") }).joinToString("\n").trim().ifBlank { s.text.orEmpty() }
+            val searchText = if (Posts.focused(layout,parts,s.sourceApp)) Posts.searchable(layout,parts,s.sourceApp) else text
             val hit = Posts.classify(s.sourceApp, parts, rules)
-            val cats = linkedSetOf<String>()
-            for ((index, part) in parts.withIndex()) {
-                val classified = Categorizer.categorize(s.sourceApp, part.text, emptyList(), rules).first
-                if (classified != "לא מסווג") {
-                    cats.add(classified)
-                } else if (part.text.length < 80 && part.end - part.start >= bmp.height * 0.14) {
-                    val fallback = if (index == 0) visual?.cat else {
-                        val tile = Bitmap.createBitmap(bmp,0,part.start,bmp.width,part.end-part.start)
-                        try { Clip.embed(c,tile)?.let { Clip.tagsFrom(it).cat } }
-                        finally { if (tile !== bmp) tile.recycle() }
-                    }
-                    if (fallback != null && fallback != "מתכונים" && fallback != "לא מסווג") cats.add(fallback)
-                }
-            }
-            val cat = if (!cached.isNullOrEmpty() && s.category != null && s.category != "לא מסווג")
-                s.category else cats.firstOrNull() ?: "לא מסווג"
+            val cat = if (hit.category == Topics.UNKNOWN && !cached.isNullOrEmpty())
+                s.category?.takeUnless { it in TopicEvidence.guesses } ?: Topics.UNKNOWN else hit.category
             val src = hit.source
             Meter.time(Meter.db) {
                 dao.saveScan(
                     s.copy(
                         text = text,
                         norm = Ocr.norm(searchText),
-                        labels = labels,
-                        category = s.userCat ?: cat, secondary = cats.elementAtOrNull(1), layoutVersion = 3,
+                        labels = null,
+                        category = s.userCat ?: cat, secondary = hit.other, layoutVersion = 3,
                         source = src,
                         scanned = true,
                         heavyOcr = needsRtl,
-                        emb = emb?.let { Vec.pack(it) } ?: s.emb,
-                        clipDone = emb != null,
-                        failed = emb == null, ocrVersion = if (full) 1 else 0,
-                        deepDone = emb != null
+                        failed = false, ocrVersion = if (full) 1 else 0,
+                        deepDone = true
                     )
                 )
             }
-            checkNotNull(emb) { "Visual model unavailable" }
             if (key != null) recognized[key] = s.id
         } finally {
             bmp.recycle()
@@ -377,18 +346,6 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     }
 
 
-    /** shots taken within a couple of minutes AND visually alike are the same subject */
-    private suspend fun borrowContext(dao: ShotDao, s: Shot, emb: FloatArray): String {
-        return try {
-            val packed = Vec.pack(emb)
-            dao.neighbors(s.id, s.date - 120, s.date + 120)
-                .filter { n -> n.emb != null && Vec.cos(packed, n.emb!!) > 0.72f }
-                .joinToString(" ") { (it.norm ?: "").take(120) }
-        } catch (e: Exception) {
-            ""
-        }
-    }
-
     private suspend fun brainPass(c: Context, dao: ShotDao) {
         if (!Brain.available(c)) return
         var n = 0
@@ -408,7 +365,6 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 if (n % 10 == 0) note("סיווג חכם: $n")
             }
         }
-        autoOrganize(dao)
     }
 
     /** undo damage done by older buggy rules */
@@ -438,24 +394,14 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
     }
 
-    private suspend fun autoOrganize(dao: ShotDao) {
-        try {
-            val counts = HashMap<String, Int>()
-            for (l in dao.unclassifiedLabels()) {
-                l.split(" ")
-                    .filter { w -> w.isNotBlank() && w.any { it in 'א'..'ת' } }
-                    .distinct()
-                    .forEach { counts.merge(it, 1, Int::plus) }
-            }
-            counts.filterValues { it >= 15 }.keys.filter { it != "מתכונים" }.forEach { dao.adoptTag(it) }
-        } catch (e: Exception) {
-        }
-    }
-
     private suspend fun note(msg: String) {
         try {
             setForeground(info(msg))
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            applicationContext.getSharedPreferences("sf",Context.MODE_PRIVATE).edit()
+                .putString("foregroundError",e.javaClass.simpleName).apply()
         }
     }
 

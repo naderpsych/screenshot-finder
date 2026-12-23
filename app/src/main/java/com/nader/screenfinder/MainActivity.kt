@@ -190,6 +190,16 @@ class MainActivity : ComponentActivity() {
         var extended by remember { mutableStateOf(prefs.getBoolean("extended", false)) }
         var precise by remember { mutableStateOf(prefs.getBoolean("precise", false)) }
         var quickFailed by remember { mutableStateOf(0) }
+        var workerStatus by remember { mutableStateOf("בודק מצב סריקה…") }
+        LaunchedEffect(Unit) {
+            androidx.work.WorkManager.getInstance(this@MainActivity).getWorkInfosForUniqueWorkFlow("scan").collect { jobs ->
+                workerStatus = when {
+                    jobs.any { it.state==androidx.work.WorkInfo.State.RUNNING } -> ""
+                    jobs.any { !it.state.isFinished } -> "הסריקה ממתינה במערכת"
+                    else -> "אין סריקה פעילה"
+                }
+            }
+        }
         var rate by remember { mutableStateOf("") }
         var showRule by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
@@ -267,7 +277,7 @@ class MainActivity : ComponentActivity() {
                 val now = android.os.SystemClock.elapsedRealtime()
                 val second = fast.first + quickFailed >= fast.second && extended
                 val n = if (second) deep else fast.first
-                if (baseline < 0 || second != wasDeep || n < baseline || fast.second == 0) {
+                if (workerStatus.isNotEmpty() || baseline < 0 || second != wasDeep || n < baseline || fast.second == 0) {
                     baseline = n
                     start = now
                     wasDeep = second
@@ -410,13 +420,15 @@ class MainActivity : ComponentActivity() {
                             else if (second) "הסריקה הסתיימה · $total" else "סריקה לטינית הושלמה · $total",
                             fontSize = 12.sp, color = Color.White
                         )
-                        if (scanning && rate.isNotBlank()) {
+                        if (scanning && workerStatus.isNotEmpty()) {
+                            Text(workerStatus, fontSize=11.sp, color=Accent)
+                        } else if (scanning && rate.isNotBlank()) {
                             Text(rate, fontSize = 11.sp, color = Color(0xFFADB9C9))
                         }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (extended) "עברית, ערבית ותמונות אחרי הסריקה" else "טקסט לטיני בלבד",
+                    Text(if (extended) "הרחבת טקסט בעברית ובערבית" else "טקסט לטיני בלבד",
                         color = Accent, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
                         extended = !extended
@@ -642,18 +654,11 @@ class MainActivity : ComponentActivity() {
                                     "הגישה לצילומי המסך היא לקריאה בלבד.\n\n" +
 
                                     "הסריקה הראשונית קוראת טקסט לטיני בתצוגה מוקטנת. " +
-                                    "הפעל הרחבה כדי לקרוא עברית וערבית כשיש פחות מ־250 תווים לטיניים ולזהות תמונות. " +
-                                    "בדיוק מלא כל צילום נקרא במקטעים בכל השפות. זה איטי יותר. " +
+                                    "ההרחבה הסלקטיבית קוראת עברית וערבית כשאין מספיק טקסט לטיני. " +
+                                    "דיוק מלא קורא גם צילומים עשירים בטקסט ומצריך יותר זמן. " +
                                     "לצילום בודד בחר טקסט ואז סרוק מחדש.\n\n" +
-
-                                    "ארגון עצמי (אוטומטי)\n" +
-                                    "האפליקציה מזהה משפחות של סקרינשוטים דומים ויוצרת להן קטגוריה בשם " +
-                                    "המילה שמשותפת לכולן. משפחה נחשבת כזו מ-25 תמונות ומעלה.\n\n" +
-
-                                    "חיפוש\n" +
-                                    "מחפש גם בטקסט וגם במשמעות הוויזואלית: \"french food\" יביא גם תמונות " +
-                                    "שלא כתוב בהן כלום, כי האפליקציה מזהה מה מופיע בהן. עברית עובדת " +
-                                    "היטב על טקסט, ובאנגלית גם החיפוש הוויזואלי מדויק יותר.\n\n" +
+                                    "הנושאים נקבעים לפי טקסט, מקור וכללים אישיים. " +
+                                    "חיפוש חזותי זמין לתמונות שכבר נשמר עבורן מידע חזותי.\n\n" +
 
                                     "מוח AI (רשות)\n" +
                                     "קובץ בנפח כ-520MB שמוריד מודל שפה קטן לטלפון. הוא קורא טקסטים שהכללים " +
@@ -676,6 +681,9 @@ class MainActivity : ComponentActivity() {
                         Text("סריקה", color = Accent, fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(vertical = 8.dp))
                             Text("טקסט לטיני ${fast.first} · מורחבת $deep · כשלו $failed", color = Accent)
+                            prefs.getString("foregroundError",null)?.let {
+                                Text("אנדרואיד לא אישר סריקה בחזית · $it",color=Accent)
+                            }
                             TextButton(onClick = {
                                 precise = !precise
                                 prefs.edit().putBoolean("precise", precise).apply()

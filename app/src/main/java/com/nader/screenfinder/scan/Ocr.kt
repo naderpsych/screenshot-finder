@@ -89,7 +89,7 @@ object Ocr {
 
     // OCR uses the original image. Only the visual classifier uses the small preview.
     @Suppress("DEPRECATION")
-    suspend fun read(c: Context, id: Long, previewHeight: Int): Pair<String, List<Block>> {
+    suspend fun read(c: Context, id: Long, previewHeight: Int, includeRtl:Boolean=true): Pair<String, List<Block>> {
         val latin = mutableListOf<String>()
         val rtl = mutableListOf<String>()
         val blocks = mutableListOf<Block>()
@@ -106,7 +106,7 @@ object Ocr {
                     try {
                         val (text, found) = latinBlocks(tile)
                         latin.add(text)
-                        rtl.add(heavy(c, tile))
+                        if (includeRtl) rtl.add(heavy(c, tile))
                         for (block in found) {
                             blocks.add(Block(block.text,
                                 ((rows.first + block.top * sample) * scale).toInt(),
@@ -123,6 +123,27 @@ object Ocr {
         val text = listOf(Tiles.merge(latin), Tiles.merge(rtl))
             .filter { it.isNotBlank() }.distinct().joinToString("\n")
         return text to blocks
+    }
+
+    // Decode only the selected posts at native OCR resolution, once per region.
+    @Suppress("DEPRECATION")
+    suspend fun readRegion(c:Context,id:Long,previewHeight:Int,start:Int,end:Int):String {
+        val parts = mutableListOf<String>()
+        checkNotNull(c.contentResolver.openInputStream(Scanner.uri(id))).use { input ->
+            val decoder = checkNotNull(BitmapRegionDecoder.newInstance(input,false))
+            try {
+                val top = (start.toLong()*decoder.height/previewHeight).toInt()
+                val bottom = (end.toLong()*decoder.height/previewHeight).toInt()
+                var sample = 1
+                while (decoder.width/sample > 1800) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize=sample }
+                for (rows in Tiles.ranges(bottom-top,2400*sample,180*sample)) {
+                    val tile = checkNotNull(decoder.decodeRegion(Rect(0,top+rows.first,decoder.width,top+rows.last+1),opts))
+                    try { parts.add(heavy(c,tile)) } finally { tile.recycle() }
+                }
+            } finally { decoder.recycle() }
+        }
+        return Tiles.merge(parts)
     }
 
     suspend fun labels(bmp: Bitmap): List<String> = try {

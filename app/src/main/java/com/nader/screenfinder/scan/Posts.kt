@@ -18,6 +18,9 @@ object Posts {
     private val feed = Regex("(?i)facebook|instagram|פייסבוק|create story|suggested for you")
 
     // A feed needs its original block positions to separate adjacent posts.
+    fun skipImage(norm:String?,secondary:String?):Boolean =
+        secondary==null && norm!=null && norm.length>=250 && norm.count { it in 'a'..'z' || it in 'A'..'Z' }>=180
+
     fun reusable(app: String?, text: String, secondary: String?): Boolean =
         secondary == null && (text.isEmpty() || (text.length >= 250 &&
             !feed.containsMatchIn(app.orEmpty() + "\n" + text) &&

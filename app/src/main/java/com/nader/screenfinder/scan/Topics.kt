@@ -48,6 +48,13 @@ object Topics {
     fun entry(s:TopicStamp, body:String, rules:List<Pair<String,Regex>> = emptyList()):Entry {
         if (s.userCat!=null) return Entry(s,setOf(s.userCat),null)
         val tags = listOfNotNull(s.category,s.secondary).filter { it!=UNKNOWN }.toMutableSet()
+        val supported=TopicEvidence.supported(body)
+        tags.removeAll { it in TopicEvidence.guesses && it !in supported }
+        tags.addAll(supported)
+        if (s.category in TopicEvidence.guesses || s.secondary in TopicEvidence.guesses) {
+            val recovered = Categorizer.categorize(s.sourceApp,body,emptyList(),emptyList()).first
+            if (recovered!=UNKNOWN) tags.add(recovered)
+        }
         if ("התראות" in tags || Articles.notification(body)) return Entry(s,setOf("התראות"),null)
         val group = community(s.sourceApp,body)
         if (group=="פצ״י") tags.add(PSY)
@@ -73,7 +80,7 @@ object Topics {
         for ((s,original,group) in entries) {
             val tags = original.toMutableSet()
             if (group!=null && group in groups) {
-                if (tags.isEmpty()) tags.addAll(common[group].orEmpty())
+                if (tags.isEmpty()) tags.addAll(common[group].orEmpty().filterNot { it in TopicEvidence.guesses })
                 tags.add(COMMUNITIES)
             }
             if (tags.isEmpty()) tags.add(UNKNOWN) else classified++

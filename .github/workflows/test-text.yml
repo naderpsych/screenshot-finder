@@ -1,0 +1,41 @@
+name: Screenote checks
+on:
+  push:
+    branches: [check-text-scan-209]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - run: gradle testDebugUnitTest compileDebugAndroidTestKotlin
+      - name: Enable KVM for emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Reuse verified model assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/naderpsych/screenshot-finder/actions/artifacts/17393851607/zip > preview.zip
+          echo 'e7056f59561cbb4e39552d3fee6b2c15bed727dcc81d366bedc6a87009556e11  preview.zip' | sha256sum -c -
+          unzip preview.zip Screenote-Preview.apk
+          unzip -o Screenote-Preview.apk 'assets/clip/*' 'assets/tessdata/*' -d app/src/main
+      - name: Emulator test (real Android, OCR + search + recovery)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          script: gradle connectedDebugAndroidTest

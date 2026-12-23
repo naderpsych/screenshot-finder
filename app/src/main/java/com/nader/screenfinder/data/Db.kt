@@ -36,7 +36,7 @@ data class Shot(
     /** fast pass done (latin OCR + first categorization) */
     val scanned: Boolean = false,
     val clipDone: Boolean = false,
-    /** deep pass done (heavy OCR when needed + CLIP fingerprint) */
+    /** extended text pass complete (independent of visual search) */
     val deepDone: Boolean = false,
     /** hebrew/arabic OCR already ran for this shot */
     val heavyOcr: Boolean = false,
@@ -96,6 +96,14 @@ interface ShotDao {
 
     @Query("SELECT * FROM shots WHERE id > :after ORDER BY id LIMIT 100")
     suspend fun batchAfter(after: Long): List<Shot>
+
+    @Query("""SELECT * FROM shots WHERE scanned=1 AND userCat IS NULL AND id>:after
+        AND (category IN (:names) OR secondary IN (:names)) ORDER BY id LIMIT 80""")
+    suspend fun guessedTopics(after:Long,names:List<String>):List<Shot>
+
+    @Query("""UPDATE shots SET category=:primaryName, secondary=:other
+        WHERE id=:id AND category IS :old AND secondary IS :oldOther AND norm IS :oldText AND userCat IS NULL""")
+    suspend fun replaceGuess(id:Long,old:String?,oldOther:String?,oldText:String?,primaryName:String,other:String?)
 
     @Query("UPDATE shots SET failed=1 WHERE id=:id")
     suspend fun markFailed(id: Long)

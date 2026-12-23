@@ -52,6 +52,7 @@ object Categorizer {
         }
         if (Articles.notification(text)) return "התראות" to null
         if (Recipe.matches(text)) add("מתכונים", 6)
+        for (name in TopicEvidence.supported(n)) add(name, 3)
         if (listOf("דרושים", "דרושות", "מגייסים", "מגייס ", "we are hiring", "now hiring", "משרה פנויה", "אפשרות להשתלב בעבודה", "מחפשים עובדים", "הצעת עבודה").any { it in n })
             add("דרושים", 7)
         if ("קבלה לתואר" in n || "תנאי קבלה" in n) add("לימודים", 5)
